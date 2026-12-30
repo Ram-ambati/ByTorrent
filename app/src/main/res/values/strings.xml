@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">ByTorrent</string>
+    <string name="wi_fi_waiting">Wi-Fi: waiting...</string>
+    <string name="cellular_waiting">Cellular: waiting...</string>
 </resources>
