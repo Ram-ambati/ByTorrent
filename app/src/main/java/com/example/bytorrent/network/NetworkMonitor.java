@@ -18,11 +18,20 @@ import androidx.annotation.NonNull;
  */
 public class NetworkMonitor {
     private static final String TAG = "NetworkMonitor";
+
+    // Constants prevent typo bugs like "WI-FI" vs "Wi-Fi" (Java .equals is case-sensitive!).
+    public static final String LABEL_WIFI = "Wi-Fi";
+    public static final String LABEL_CELL = "Cellular";
+
     private final ConnectivityManager connectivityManager;
     private final Listener listener;
     private ConnectivityManager.NetworkCallback wifiCallback;
     private ConnectivityManager.NetworkCallback cellCallback;
     private boolean isMonitoring = false;
+
+    // volatile ensures threads always see the latest value written by NetworkCallback's thread.
+    private volatile Network wifiNetwork;
+    private volatile Network cellNetwork;
 
     /**
      * Constructor: Notice we only ask for Context and Listener—NOT ConnectivityManager.
@@ -54,8 +63,38 @@ public class NetworkMonitor {
     }
 
     /**
+     * Saves the live Network object for the matching label.
+     */
+    private void setNetwork(String label, Network network) {
+        if (LABEL_WIFI.equals(label)) {
+            wifiNetwork = network;
+        } else if (LABEL_CELL.equals(label)) {
+            cellNetwork = network;
+        }
+    }
+
+    /**
+     * Clears the saved Network object—but if lostNetwork is given, only clears it
+     * when the handle matches. That protects us if Android replaces an old Wi-Fi with
+     * a new one before firing onLost() for the old one.
+     */
+    private void clearNetwork(String label, Network lostNetwork) {
+        if (LABEL_WIFI.equals(label)) {
+            if (lostNetwork == null || (wifiNetwork != null
+                    && wifiNetwork.getNetworkHandle() == lostNetwork.getNetworkHandle())) {
+                wifiNetwork = null;
+            }
+        } else if (LABEL_CELL.equals(label)) {
+            if (lostNetwork == null || (cellNetwork != null
+                    && cellNetwork.getNetworkHandle() == lostNetwork.getNetworkHandle())) {
+                cellNetwork = null;
+            }
+        }
+    }
+
+    /**
      * Creates a NetworkCallback (an "anonymous inner class" using curly braces { ... }).
-     * We pass a label ("Wi-Fi" or "Cellular") so we can reuse the same logic for both
+     * We pass a label (LABEL_WIFI or LABEL_CELL) so we can reuse the same logic for both
      * instead of copy-pasting four overridden methods twice.
      */
     private ConnectivityManager.NetworkCallback createCallback(String label) {
@@ -64,6 +103,10 @@ public class NetworkMonitor {
             // Called when Android finds/brings up a matching network.
             @Override
             public void onAvailable(@NonNull Network network) {
+                // Save BEFORE notifyStatus so callers reading getWifiNetwork()/getCellNetwork()
+                // inside the listener immediately see the new Network.
+                setNetwork(label, network);
+
                 // getNetworkHandle() returns a unique long ID for this network.
                 // Later (M3/M4), we pass this exact number into Rust to bind sockets!
                 long handle = network.getNetworkHandle();
@@ -76,6 +119,8 @@ public class NetworkMonitor {
                     @NonNull Network network,
                     @NonNull NetworkCapabilities caps
             ) {
+                setNetwork(label, network);
+
                 long handle = network.getNetworkHandle();
                 // VALIDATED = Android actually confirmed real internet access (not captive portal).
                 boolean validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
@@ -95,12 +140,14 @@ public class NetworkMonitor {
             // Called when this network disconnects or is lost.
             @Override
             public void onLost(@NonNull Network network) {
+                clearNetwork(label, network);
                 notifyStatus(label, "Lost (handle=" + network.getNetworkHandle() + ")");
             }
 
             // Called when Android cannot satisfy the request (e.g. mobile data is turned off).
             @Override
             public void onUnavailable() {
+                clearNetwork(label, null);
                 notifyStatus(label, "Unavailable");
             }
         };
@@ -125,8 +172,8 @@ public class NetworkMonitor {
                 .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
                 .build();
 
-        wifiCallback = createCallback("Wi-Fi");
-        cellCallback = createCallback("Cellular");
+        wifiCallback = createCallback(LABEL_WIFI);
+        cellCallback = createCallback(LABEL_CELL);
 
         // requestNetwork() asks Android to ACTUALLY bring up and keep cellular alive
         // even when Wi-Fi is already connected (unlike registerNetworkCallback, which
@@ -150,6 +197,8 @@ public class NetworkMonitor {
         safeUnregister(cellCallback);
         wifiCallback = null;
         cellCallback = null;
+        wifiNetwork = null;
+        cellNetwork = null;
 
         isMonitoring = false;
         Log.d(TAG, "Stopped monitoring");
@@ -168,6 +217,16 @@ public class NetworkMonitor {
         } catch (IllegalArgumentException ignored) {
             // Already unregistered; nothing to clean up.
         }
+    }
+
+    /** Returns the currently active Wi-Fi Network, or null if unavailable. */
+    public Network getWifiNetwork() {
+        return wifiNetwork;
+    }
+
+    /** Returns the currently active Cellular Network, or null if unavailable. */
+    public Network getCellNetwork() {
+        return cellNetwork;
     }
 }
 

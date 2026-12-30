@@ -1,6 +1,9 @@
 package com.example.bytorrent.ui;
 
+import android.net.Network;
 import android.os.Bundle;
+import android.util.Log;
+import android.widget.Button;
 import android.widget.TextView;
 
 import androidx.annotation.Nullable;
@@ -8,21 +11,29 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import com.example.bytorrent.R;
 import com.example.bytorrent.network.NetworkMonitor;
+import com.example.bytorrent.network.TcpProbe;
 
 public class MainActivity extends AppCompatActivity {
+
+    private static final String TAG = "MainActivity";
 
     private NetworkMonitor networkMonitor;
     private TextView wifiStatus;
     private TextView cellStatus;
+    private TextView wifiProbeResult;
+    private TextView cellProbeResult;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
-        // Save both TextViews into variables so we can update their text later.
+        // Save views into variables so we can update them or attach listeners later.
         wifiStatus = findViewById(R.id.wifi_status);
         cellStatus = findViewById(R.id.cell_status);
+        Button searchButton = findViewById(R.id.search_button);
+        wifiProbeResult = findViewById(R.id.wifi_probe_result);
+        cellProbeResult = findViewById(R.id.cell_probe_result);
 
         // Create NetworkMonitor and pass a listener lambda:
         // Whenever NetworkMonitor calls listener.onNetworkStatusChanged(label, status),
@@ -33,13 +44,39 @@ public class MainActivity extends AppCompatActivity {
             // us back to the main thread safely.
             runOnUiThread(() -> {
                 String message = label + ": " + status;
-                if ("Wi-Fi".equals(label)) {
+                if (NetworkMonitor.LABEL_WIFI.equals(label)) {
                     wifiStatus.setText(message);
-                } else if ("Cellular".equals(label)) {
+                } else if (NetworkMonitor.LABEL_CELL.equals(label)) {
                     cellStatus.setText(message);
                 }
             });
         });
+
+        // When the button is tapped, test Wi-Fi and Cellular AT THE SAME TIME.
+        searchButton.setOnClickListener(v -> {
+            Network wifi = networkMonitor.getWifiNetwork();
+            Network cell = networkMonitor.getCellNetwork();
+
+            runProbe(NetworkMonitor.LABEL_WIFI, wifi, wifiProbeResult);
+            runProbe(NetworkMonitor.LABEL_CELL, cell, cellProbeResult);
+        });
+    }
+
+    /**
+     * Launches a TCP probe on its own background thread so:
+     *   1. Android never throws NetworkOnMainThreadException.
+     *   2. Wi-Fi and Cellular run in parallel instead of waiting for each other.
+     */
+    private void runProbe(String label, Network network, TextView targetView) {
+        targetView.setText(label + " IP: Testing...");
+
+        new Thread(() -> {
+            String result = TcpProbe.fetchPublicIp(network);
+            Log.d(TAG, label + " probe -> " + result);
+
+            // Switch back to the UI thread before touching the TextView.
+            runOnUiThread(() -> targetView.setText(label + " IP: " + result));
+        }).start();
     }
 
     @Override

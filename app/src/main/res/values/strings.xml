@@ -1,5 +1,8 @@
 <resources>
     <string name="app_name">ByTorrent</string>
     <string name="wi_fi_waiting">Wi-Fi: waiting...</string>
-    <string name="cellular_waiting">Cellular: waiting...</string>
+    <string name="cellular_waiting">Cellular: waiting…</string>
+    <string name="test_both_connections">Test Both Connections</string>
+    <string name="wifi_probe_result">Wi-Fi IP: not tested yet</string>
+    <string name="cell_probe_result">Cellular IP: not tested yet</string>
 </resources>
