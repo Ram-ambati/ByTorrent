@@ -1,17 +1,21 @@
-# `service` Folder
+# `service` — Background Execution & Orchestration
 
-## What goes here
-Code that keeps downloads running **in the background** even when the user closes the screen or switches apps:
-- **Foreground Service** (shows the ongoing download notification and tells Android not to kill the app immediately)
-- **Job Scheduling** (for long-running transfers and safely resuming later if Android pauses you)
-- **Lifecycle handling** (cleanly pausing and saving progress on shutdown or Android `onTimeout` limits)
+Manages download execution **outside the Activity lifecycle** so transfers keep running when the user switches apps, locks the screen, or hits OS background limits.
 
-Think of this as the **manager** that connects the UI, the network monitor, and the Rust engine.
+## Planned Responsibilities (M9)
+- **Foreground Service & Notifications** — Ongoing transfer notifications (progress, speeds, pause/resume/stop actions).
+- **Android 15+ Timeout Safety (`targetSdk = 37`)** — Handles `dataSync` foreground service runtime limits (6 h / 24 h window) by checkpointing engine state cleanly inside `onTimeout(...)` to avoid ANRs/crashes.
+- **User-Initiated Data Transfer Jobs** — Evaluates `JobInfo.Builder.setUserInitiated(true)` alongside Foreground Service for long-running transfers.
+- **System Coordinator** — Connects `NetworkMonitor` (`network/`), user policies (`storage/`), notifications, and the Rust engine (`engine/`).
+- **Recovery Hooks** — Coordinates clean pause/resume on app shutdown, device reboot, low-storage warnings, and thermal/battery-saver transitions.
 
-## What does NOT go here
-- UI layout/button click code (put that in `ui/`)
-- Low-level socket or BitTorrent logic (that lives in Rust under `engine/`)
+## Engineering Rules
+- Treat pause + checkpoint as a first-class operation that can be invoked at any time by the OS.
+- Hold WakeLocks/WifiLocks only while active transfers genuinely require them.
+- Never leak `Activity` references into long-lived services; use application context.
 
-## When you'll use it
-- **M3 / M4:** Basic start/stop lifecycle for the Rust engine
-- **M8:** Full background download service, notifications, and timeout recovery
+## Boundaries
+- **Does not belong here:** Screen layouts or click listeners (`ui/`), raw BitTorrent logic (`engine/bytorrent-core/`), or SQL/preference storage details (`storage/`).
+
+**Status:** Scaffolded — active implementation begins in **M9**.  
+**Docs:** [Architecture](../../../../../../../docs/architecture.md)

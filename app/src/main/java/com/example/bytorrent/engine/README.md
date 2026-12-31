@@ -1,18 +1,31 @@
-# `engine` Folder (Java Side)
+# `engine` (Java Side) — Thin JNI Bridge
 
-## What goes here
-The **bridge** on the Java side that talks to your Rust torrent engine using **JNI** (Java Native Interface):
-- Loading the compiled Rust native library (`.so` file)
-- Declaring the Java `native` methods that call into Rust (start, stop, add torrent, update network handle, get progress snapshot)
-- Simple Java data classes ("models") that hold snapshots returned from Rust (speeds, progress, status)
-- Minimal callbacks Rust calls back into Java when something important happens (like download finished or quota hit)
+The Java-side doorway to the compiled Rust native library (`libbytorrent_android.so`). Keep this package **small, flat, and command/snapshot oriented**.
 
-> Keep this folder small and focused—just translating messages between Java and Rust.
+## Current Files
+- `NativeEngine.java` — Loads `bytorrent_android` automatically inside a `static { ... }` block and declares:
+  - `public static native String describeNetworks(long wifiHandle, long cellHandle);`
 
-## What does NOT go here
-- BitTorrent protocol logic (that lives in Rust under root `engine/bytorrent-core/`)
-- Screens or Android `ConnectivityManager` callbacks
+## Matching Rust Side
+Every `native` method here maps to an exact `#[no_mangle] pub extern "system"` symbol in `engine/bytorrent-android/src/lib.rs`:
 
-## When you'll use it
-- **M3:** First working Java-to-Rust JNI connection
-- **M4–M8:** Adding commands and status snapshots as the Rust engine grows
+- Java: `com.example.bytorrent.engine.NativeEngine.describeNetworks`
+- Rust: `Java_com_example_bytorrent_engine_NativeEngine_describeNetworks`
+
+## R8 / Release Build Requirement
+Whenever you add a `native` class/method or a Java callback invoked from Rust, keep it preserved in:
+- `app/src/main/keepRules/rules.keep`
+
+Currently kept:
+- `com.example.bytorrent.engine.NativeEngine { native <methods>; }`
+
+## Planned Evolution (M4–M9)
+- Coarse-grained lifecycle/control calls (`start`, `shutdown`, `registerNetwork`, `removeNetwork`, `setPolicy`, `addTorrent`, `pause`, `resume`).
+- Compact **snapshot models** polled/delivered periodically (speeds, progress, per-network stats, scheduler state) rather than high-frequency per-block callbacks.
+- Minimal event callbacks (completed, error, quota exhausted, timeout checkpoint finished).
+
+## Boundaries
+- **Does not belong here:** BitTorrent protocol logic, scheduling math, socket creation, or Android UI/View code.
+
+**Milestone:** M3 (✅ verified on device) · M4+ (growing JNI command/snapshot contract)  
+**Docs:** [Architecture](../../../../../../../docs/architecture.md) · [Rust Adapter](../../../../../../../engine/bytorrent-android/README.md)
