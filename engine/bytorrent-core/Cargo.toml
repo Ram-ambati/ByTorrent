@@ -7,3 +7,6 @@ edition = "2021"
 # Tokio async runtime for scalable peer connections, trackers, timers, and streaming.
 # Zero Android dependencies here — this crate must stay portable (Android, Windows, Linux).
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }
+
+# Battle-tested SHA-1 implementation for BitTorrent v1 info_hash & piece verification (M5–M6).
+sha1 = "0.10"

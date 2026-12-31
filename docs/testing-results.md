@@ -13,7 +13,8 @@
 | **M1** | Android concurrent Wi-Fi + cellular discovery | Passed (on device) | `3525e03` | 2026-12-30 |
 | **M2** | Simultaneous bound TCP connections & per-network DNS | Passed (on device) | `0819040` | 2026-12-31 |
 | **M3** | Rust Cargo workspace & Java ↔ JNI integration | Passed (on device) | `671298f` | 2026-12-31 |
-| **M4** | Tokio transport, NDK multinetwork binding & NAT64 IPv4-literal test | Passed (desktop + device) | *(pending commit)* | 2027-01-01 |
+| **M4** | Tokio transport, NDK multinetwork binding & NAT64 IPv4-literal test | Passed (Android + Windows) | `026fbd7` | 2027-01-01 |
+| **M5** | Core BitTorrent v1 protocol (bencode, metainfo, HTTP tracker, peer wire) | Passed (19 unit tests + live multi-network swarm) | *(pending commit)* | 2027-01-01 |
 
 > Screenshots referenced during verification were stored locally in gitignored `temp/` (`temp/screenshot.jpeg` and `temp/m2_screenshot.jpeg`) and are intentionally excluded from version control.
 
@@ -121,10 +122,43 @@
 | **Cellular DNS** | `64:ff9b::ac43:4a98` (IPv6 NAT64) | `[64:ff9b::681a:ccd]:80` (IPv6 NAT64) |
 | **Cellular Raw IPv4 Literal** | — | **`addr=104.26.13.205:80, tcp=OK (145 ms)`** |
 
+### Windows Dual-Network Verification (`bytorrent-cli` — Wi-Fi + Ethernet)
+- Added `LocalBindTransport` inside `engine/bytorrent-cli/src/main.rs` (**zero changes to `bytorrent-core`**), binding outgoing sockets to each local interface IP via `socket.bind(SocketAddr::new(ip, 0))` and spawning concurrent probes on Tokio.
+- Command: `cargo run -p bytorrent-cli -- 192.168.0.9 10.73.125.45`
+
+| Adapter | Local IP | InterfaceIndex | Link Speed | Public IP Observed | RTT | DNS Addr |
+|---|---|---|---|---|---:|---|
+| **Wi-Fi** (`net#1`) | `192.168.0.9` | `18` | `866.7 Mbps` | **`49.204.28.197`** | `388 ms` | `104.26.13.205:80` |
+| **Ethernet** (USB tether, `net#2`) | `10.73.125.45` | `46` | `426.0 Mbps` | **`152.57.225.108`** | `983 ms` | `104.26.13.205:80` |
+
+- **Note for future `bytorrent-windows` adapter:** Windows auto-disconnected Wi-Fi once Ethernet connected until manually reconnected. For production routing, pair `socket.bind(local_ip)` with `IP_UNICAST_IF` / `IPV6_UNICAST_IF` and per-interface DNS.
+
 ### Key Takeaways
-1. **Rust matches Java egress 100%:** Both interfaces exited through distinct public IPs directly from Tokio + NDK sockets.
-2. **Raw IPv4 peers work on our NAT64 cellular carrier:** Dialing `104.26.13.205:80` over the bound cellular socket succeeded in `145 ms` (handled transparently via Android's 464XLAT/CLAT layer on this device).
-3. **Carry-forward caution:** Non-464XLAT IPv6-only carriers should still be tested during M11 compatibility checks.
+1. **Cross-platform `NetworkTransport` proven on TWO operating systems:** The exact same `bytorrent-core::network::transport::probe_public_ip` ran simultaneously over Wi-Fi + Cellular on **Android** and Wi-Fi + Ethernet on **Windows** with zero core changes.
+2. **Rust matches Java egress 100%:** Both interfaces exited through distinct public IPs directly from Tokio + NDK sockets.
+3. **Raw IPv4 peers work on our NAT64 cellular carrier:** Dialing `104.26.13.205:80` over the bound cellular socket succeeded in `145 ms` (handled transparently via Android's 464XLAT/CLAT layer on this device).
+4. **Carry-forward caution:** Non-464XLAT IPv6-only carriers should still be tested during M11 compatibility checks.
+
+---
+
+## M5 — Core BitTorrent v1 Protocol
+
+### Unit Tests & Android Build
+- `cargo test -p bytorrent-core`: **19 passed, 0 failed** in `0.02 s` (bencode security/bounds checks, single/multi-file metainfo + path-traversal blocking + `info_hash`, compact IPv4/IPv6 + chunked HTTP tracker, 68-byte handshake + all 10 peer wire messages + 2 MiB OOM-bomb guard).
+- `cargo ndk -t arm64-v8a -P 29 build --release -p bytorrent-android`: **0 errors, 0 warnings** (`4.06 s`–`6.71 s`).
+
+### Live Real-World Multi-Network Swarm Test (`bytorrent-cli inspect`)
+- **Test torrent:** Creative Commons *Big Buck Bunny* (`temp/big-buck-bunny.torrent`, gitignored, 21 KB metadata only — zero media payload downloaded).
+- **Parsed metadata:** `info_hash = dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c` (exact canonical hash), `276,445,467` bytes (`263.64 MB`), `1055` pieces (`262144` B each), 3 files with verified offsets.
+- **Tracker note:** Debian's `bttracker.debian.org:6969` (and `:80`) timed out on this ISP. That test caught a real dual-stack issue, so `http::announce` was updated to try **every** resolved DNS address in order instead of stopping at `addrs.first()`.
+- **Command:** `cargo run -p bytorrent-cli -- inspect ..\temp\big-buck-bunny.torrent http://tracker.opentrackr.org:1337/announce 192.168.0.9 10.73.125.45` (`3.55 s` total)
+
+| Network | Local IP | Tracker Result | Live Peer Handshakes (qBittorrent 5.x) | Messages Received |
+|---|---|---|---|---|
+| **Wi-Fi** (`net#1`) | `192.168.0.9` | OK (`577` seeders, `181` leechers, `50` peers) | `205.147.16.121:41758` (`-qB5310-`), `78.72.234.67:52598` (`-qB5240-`) | `Bitfield (132 B)`, `Unchoke` |
+| **Ethernet** (`net#2`) | `10.73.125.45` | OK (`577` seeders, `182` leechers, `50` peers) | `82.67.153.77:43107` (`-qB5100-`), `46.29.25.123:45546` (`-qB5310-`) | `Bitfield (132 B)`, `Unchoke` |
+
+*(Exact bitfield math: `ceil(1055 / 8) = 132` bytes.)*
 
 ---
 

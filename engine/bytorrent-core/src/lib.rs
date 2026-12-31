@@ -3,6 +3,7 @@
 // with `pub mod ...;` as each milestone (M4–M8) is implemented.
 
 pub mod network;
+pub mod torrent;
 
 /// Returns the core engine identifier and version.
 pub fn engine_version() -> &'static str {
