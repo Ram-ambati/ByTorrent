@@ -27,7 +27,7 @@ cargo check --workspace
 **Cross-compile Android library (`arm64-v8a`):**
 ```powershell
 $env:ANDROID_NDK_HOME = "$env:LOCALAPPDATA\Android\Sdk\ndk\30.0.16248370"
-cargo ndk -t arm64-v8a -o ..\app\src\main\jniLibs build --release
+cargo ndk -t arm64-v8a -P 29 -o ..\app\src\main\jniLibs build --release
 ```
 
 ## Ignored Artifacts

@@ -22,7 +22,7 @@ Thin platform adapter compiling to **`libbytorrent_android.so`** (`crate-type = 
 ## Build Command (from `engine/`)
 ```powershell
 $env:ANDROID_NDK_HOME = "$env:LOCALAPPDATA\Android\Sdk\ndk\30.0.16248370"
-cargo ndk -t arm64-v8a -o ..\app\src\main\jniLibs build --release
+cargo ndk -t arm64-v8a -P 29 -o ..\app\src\main\jniLibs build --release
 ```
 
 **Milestone:** M3 (✅ verified on device) · M4 (NDK socket binding & NAT64 test)  

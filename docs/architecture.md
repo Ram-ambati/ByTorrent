@@ -1,6 +1,6 @@
 # ByTorrent Architecture
 
-> **Status:** M0–M3 Verified on Device · Refactored for Production-Grade Tokio Architecture (M0–M12)  
+> **Status:** M0–M4 Verified on Device · Production-Grade Tokio Architecture (M0–M12)  
 > **App Language:** Java 11 (Android XML Views + Material 3)  
 > **Engine Language:** Rust + **Tokio** (custom, platform-agnostic BitTorrent engine)  
 > **Native Bridge:** JNI (initial integration; swappable behind thin adapter if needed)  
@@ -336,8 +336,8 @@ A torrent client parses bytes from anonymous internet peers—treat the entire e
 |---|---|---|---|
 | **M0–M2** | Architecture, Android setup, network discovery & TCP validation | ✅ Done | Commits `30a9c9c`, `3525e03`, `0819040`. Dual public IPs + live IPv6 NAT64 verified on device ([testing-results.md](testing-results.md)). |
 | **M3** | Rust integration & JNI bridge | ✅ Done | Commit `671298f`. `bytorrent-android` `cdylib` (`cargo-ndk`, NDK `30.0.16248370`) passes live `NetworkHandle` IDs across JNI; R8 keep rule added. |
-| **M4** | Tokio transport, NDK network-bound sockets & peer connection management | ⏭ Next | Add `bytorrent-core` (Tokio) + `bytorrent-cli`; implement `android_setsocknetwork` + `android_getaddrinfofornetwork` (incl. **NAT64 raw IPv4-literal test**); replace Java `TcpProbe` with Rust dual-network probe. |
-| **M5** | Core BitTorrent protocol implementation | Pending | Bencode, `.torrent` v1 metadata, HTTP trackers, peer handshake/wire state machine, message framing & fuzz/unit tests. |
+| **M4** | Tokio transport, NDK network-bound sockets & NAT64 validation | ✅ Done | Portable `NetworkTransport` trait + `DefaultTransport` (2 tests passing); `AndroidTransport` (`android_setsocknetwork` + `android_getaddrinfofornetwork` with `-P 29`); matched Java dual public IPs + raw IPv4 `104.26.13.205:80` connected in `145 ms` over cellular ([testing-results.md](testing-results.md)). |
+| **M5** | Core BitTorrent protocol implementation | ⏭ Next | Bencode, `.torrent` v1 metadata, HTTP trackers, peer handshake/wire state machine, message framing & fuzz/unit tests. |
 | **M6** | Piece scheduling, verification, storage & streaming foundation | Pending | Shared 16 KiB block state, priority-aware scheduler (rarest-first + **head/tail/sliding-window streaming** with seek preemption), random-access storage with path-traversal protection, SHA-1 verification, resume checkpoints, selective files, and `127.0.0.1` HTTP Range server (`206 Partial Content` + token). |
 | **M7** | Multi-network bandwidth aggregation | Pending | Adaptive Tokio multi-network scheduler, dynamic pipelining, stall/endgame stealing, failover recovery, hard cellular quotas & speed caps (simulator + device). |
 | **M8** | DHT, PEX, magnet metadata & advanced protocol support | Pending | BEP-9 magnets, BEP-15 UDP trackers, BEP-5 DHT, BEP-11 PEX, upload/seeding controls (uTP / v2 / MSE later). |

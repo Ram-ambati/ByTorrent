@@ -12,7 +12,8 @@
 | **M0** | Architecture, repo structure, folder READMEs | Completed | `30a9c9c` | 2026-12-30 |
 | **M1** | Android concurrent Wi-Fi + cellular discovery | Passed (on device) | `3525e03` | 2026-12-30 |
 | **M2** | Simultaneous bound TCP connections & per-network DNS | Passed (on device) | `0819040` | 2026-12-31 |
-| **M3** | Rust Cargo workspace & Java ↔ JNI integration | Passed (on device) | *(pending commit)* | 2026-12-31 |
+| **M3** | Rust Cargo workspace & Java ↔ JNI integration | Passed (on device) | `671298f` | 2026-12-31 |
+| **M4** | Tokio transport, NDK multinetwork binding & NAT64 IPv4-literal test | Passed (desktop + device) | *(pending commit)* | 2027-01-01 |
 
 > Screenshots referenced during verification were stored locally in gitignored `temp/` (`temp/screenshot.jpeg` and `temp/m2_screenshot.jpeg`) and are intentionally excluded from version control.
 
@@ -98,13 +99,42 @@
 
 ---
 
+## M4 — Tokio Transport, NDK Network-Bound Sockets & NAT64 Validation
+
+### Desktop Verification (`bytorrent-core` + `bytorrent-cli`)
+- Implemented portable `NetworkId`, `NetworkKind`, `NetworkTransport` trait (`BoxFuture`), `DefaultTransport`, and async `probe_public_ip(...)` (5 s timeouts, 16 KiB response cap) with zero Android dependencies.
+- `cargo test -p bytorrent-core`: **2 passed, 0 failed**.
+- `cargo run -p bytorrent-cli`: Public IP `49.204.28.197`, DNS `104.26.13.205:80`, elapsed `256 ms`.
+
+### On-Device Verification (Rust Tokio + Android NDK `multinetwork.h`)
+- Implemented `AndroidTransport` in `engine/bytorrent-android/src/android/mod.rs` using `android_getaddrinfofornetwork` (inside `spawn_blocking`, with RAII `AddrInfoGuard` calling `freeaddrinfo`) and `android_setsocknetwork` (before `TcpSocket::connect(...).await`).
+- Exposed `NativeEngine.probeNetworks(long wifiHandle, long cellHandle)` running all 3 probes concurrently via `tokio::join!` on a reused `OnceLock<Runtime>`.
+- **Important NDK bug caught & fixed:** Initial build lacked `-P 29`, causing `cargo-ndk` to link against the API 21 `libandroid.so` stub (where `android_setsocknetwork` did not exist yet). The linker dropped `libandroid.so` from `DT_NEEDED`, triggering `UnsatisfiedLinkError` at runtime. Clean-relinking with **`cargo ndk -t arm64-v8a -P 29`** restored `[libandroid.so]` in `DT_NEEDED` (verified via `llvm-readelf`) and eliminated the crash.
+
+**Side-by-Side Device Results (Java `TcpProbe` vs. Rust Tokio + NDK):**
+
+| Check | Java `TcpProbe` | Rust (Tokio + NDK) |
+|---|---|---|
+| **Wi-Fi Public IP** | `49.204.28.197` (`538 ms`) | `49.204.28.197` (`473 ms`) |
+| **Wi-Fi DNS** | `104.26.12.205` (IPv4) | `104.26.12.205:80` (IPv4) |
+| **Cellular Public IP** | `152.57.163.15` (`544 ms`) | `152.57.163.15` (`703 ms`) |
+| **Cellular DNS** | `64:ff9b::ac43:4a98` (IPv6 NAT64) | `[64:ff9b::681a:ccd]:80` (IPv6 NAT64) |
+| **Cellular Raw IPv4 Literal** | — | **`addr=104.26.13.205:80, tcp=OK (145 ms)`** |
+
+### Key Takeaways
+1. **Rust matches Java egress 100%:** Both interfaces exited through distinct public IPs directly from Tokio + NDK sockets.
+2. **Raw IPv4 peers work on our NAT64 cellular carrier:** Dialing `104.26.13.205:80` over the bound cellular socket succeeded in `145 ms` (handled transparently via Android's 464XLAT/CLAT layer on this device).
+3. **Carry-forward caution:** Non-464XLAT IPv6-only carriers should still be tested during M11 compatibility checks.
+
+---
+
 ## Remaining Untested Edge Cases (Carry Forward)
 
-These scenarios are not yet recorded as tested and should be checked during upcoming milestones (especially M4 and M7):
+These scenarios are not yet recorded as tested and should be checked during upcoming milestones (especially M7 and M11):
 
-- [ ] **R8 release-build JNI test (M8):** Confirm `NativeEngine` works when release minification/shrinking runs.
-- [ ] **Single-network toggle tests (M2 follow-up):** Tap **Test Both Connections** with Wi-Fi off (cellular active) and with mobile data off (Wi-Fi active) to verify clean `"No network available"` / error reporting.
-- [ ] **Mid-transfer disconnect recovery (M4):** Close/drop Wi-Fi or cellular *while* bytes are actively streaming.
-- [ ] **Raw IPv4 peer connect on NAT64 cellular (M4):** Confirm how Rust + `android_setsocknetwork` connects to an IPv4-only peer literal over the `64:ff9b::/96` cellular carrier.
-- [ ] **Sustained parallel throughput & battery/thermals (M4/M7):** Verify real combined download speed under multi-megabyte transfers rather than a single small HTTP echo request.
-- [ ] **Android background execution / `onTimeout` checkpointing (M8):** Verify behavior on `targetSdk = 37` when app leaves foreground.
+- [ ] **R8 release-build JNI test (M11):** Confirm `NativeEngine` works when release minification/shrinking runs.
+- [ ] **Single-network toggle tests (M2/M4 follow-up):** Tap **Test Both Connections** with Wi-Fi off (cellular active) and with mobile data off (Wi-Fi active) to verify clean error reporting.
+- [ ] **Mid-transfer disconnect recovery (M7):** Close/drop Wi-Fi or cellular *while* bytes are actively streaming.
+- [ ] **Non-464XLAT IPv6-only carriers (M11):** Verify raw IPv4 peer fallback across multiple OEMs/carriers.
+- [ ] **Sustained parallel throughput & battery/thermals (M7):** Verify real combined download speed under multi-megabyte transfers.
+- [ ] **Android background execution / `onTimeout` checkpointing (M9):** Verify behavior on `targetSdk = 37` when app leaves foreground.

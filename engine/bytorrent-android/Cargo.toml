@@ -9,4 +9,11 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
+# Reuse our platform-agnostic core engine and its Tokio async runtime.
+bytorrent-core = { path = "../bytorrent-core" }
 jni = "0.21"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
+
+# Only pull in `libc` when compiling for Android (keeps desktop checks clean).
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "0.2"

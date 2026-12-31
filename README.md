@@ -7,7 +7,7 @@
 *Intelligent scheduling across Wi-Fi, Cellular, and Ethernet — built Android-first, Windows-second, with zero core rewrites.*
 
 <p>
-  <img src="https://img.shields.io/badge/status-M0--M3%20Verified%20%7C%20M4%20Next-00C853?style=for-the-badge" alt="Status: M0-M3 Verified, M4 Next" />
+  <img src="https://img.shields.io/badge/status-M0--M4%20Verified%20%7C%20M5%20Next-00C853?style=for-the-badge" alt="Status: M0-M4 Verified, M5 Next" />
   <img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=for-the-badge" alt="License: AGPL-3.0" />
   <a href="https://github.com/Ram-ambati/ByTorrent/commits/main">
     <img src="https://img.shields.io/github/last-commit/Ram-ambati/ByTorrent?style=for-the-badge&color=5E35B1" alt="Last Commit" />
@@ -46,18 +46,20 @@ Most downloaders treat the device's default network as the only pipe. ByTorrent 
 
 ---
 
-## Verified On-Device Proof (M0–M3)
+## Verified On-Device Proof (M0–M4)
 
 Real results captured on a physical Android device before writing a single line of torrent protocol code (full log in [docs/testing-results.md](docs/testing-results.md)):
 
-| Interface | Network Handle | Validated | Metered | Public IP (Simultaneous) | RTT | DNS Resolved | Type |
-|---|---|---:|---:|---|---:|---|---|
-| **Wi-Fi** | `2709235093517` | `true` | `false` | `49.204.25.120` | `383 ms` | `172.67.74.152` | IPv4 |
-| **Cellular** | `2704940126221` | `true` | `true` | `152.57.167.77` | `503 ms` | `64:ff9b::681a:dcd` | **IPv6 NAT64** |
+| Interface | Java `TcpProbe` | Rust (Tokio + NDK) | DNS Type |
+|---|---|---|---|
+| **Wi-Fi** | `49.204.28.197` (`538 ms`) | **`49.204.28.197` (`473 ms`)** | IPv4 (`104.26.12.205`) |
+| **Cellular** | `152.57.163.15` (`544 ms`) | **`152.57.163.15` (`703 ms`)** | **IPv6 NAT64** (`64:ff9b::681a:ccd`) |
+| **Cellular Raw IPv4** | — | **`104.26.13.205:80` → `tcp=OK (145 ms)`** | Raw IPv4 via 464XLAT |
 
-- **M1:** Concurrent Wi-Fi + Cellular radios stay active and validated with distinct 64-bit `NetworkHandle` IDs.
-- **M2:** Simultaneous raw TCP sockets exit through **two different public IP addresses** and caught a live **IPv6-only NAT64 cellular carrier** (`64:ff9b::/96`)—proving per-network DNS is mandatory and flagging raw IPv4 peer synthesis for M4.
+- **M1:** Concurrent Wi-Fi + Cellular radios stay active and validated with distinct 64-bit `NetworkHandle` IDs (`2709235093517` vs `2704940126221`).
+- **M2:** Simultaneous raw TCP sockets exit through **two different public IP addresses** and caught a live **IPv6-only NAT64 cellular carrier** (`64:ff9b::/96`).
 - **M3:** `libbytorrent_android.so` (`cargo-ndk`, NDK `30.0.16248370`, `arm64-v8a`) loads cleanly in Java and passes both live `NetworkHandle` values across JNI.
+- **M4:** Portable `NetworkTransport` trait (Tokio) + Android NDK `android_setsocknetwork` / `android_getaddrinfofornetwork` (`-P 29`) matched Java's dual-egress public IPs **and** connected directly to a raw IPv4 literal over cellular in `145 ms`.
 
 ---
 
@@ -159,8 +161,8 @@ ByTorrent/
 | **M1** | Android concurrent Wi-Fi + Cellular discovery | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`3525e03`) |
 | **M2** | Simultaneous bound TCP probes & live IPv6 NAT64 discovery | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`0819040`) |
 | **M3** | Rust workspace, `cargo-ndk` build & Java ↔ JNI bridge | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`671298f`) |
-| **M4** | Tokio transport, NDK network-bound sockets & NAT64 IPv4-literal validation | ![Next](https://img.shields.io/badge/Next-FFB300?style=flat-square) |
-| **M5** | Core BitTorrent v1 protocol (bencode, `.torrent`, HTTP trackers, peer wire) | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
+| **M4** | Tokio transport, NDK network-bound sockets & NAT64 IPv4-literal validation | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
+| **M5** | Core BitTorrent v1 protocol (bencode, `.torrent`, HTTP trackers, peer wire) | ![Next](https://img.shields.io/badge/Next-FFB300?style=flat-square) |
 | **M6** | Piece scheduler, SHA-1 verification, storage, resume & **streaming foundation** | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
 | **M7** | Adaptive multi-network bandwidth aggregation, failover & hard quotas | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
 | **M8** | Magnets (BEP-9), UDP trackers (BEP-15), DHT (BEP-5), PEX (BEP-11) & seeding | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
@@ -194,7 +196,7 @@ cargo run -p bytorrent-cli
 ```powershell
 cd engine
 $env:ANDROID_NDK_HOME = "$env:LOCALAPPDATA\Android\Sdk\ndk\30.0.16248370"
-cargo ndk -t arm64-v8a -o ..\app\src\main\jniLibs build --release
+cargo ndk -t arm64-v8a -P 29 -o ..\app\src\main\jniLibs build --release
 ```
 
 Then open the project root in Android Studio and run `:app` on a physical Android device with both Wi-Fi and mobile data enabled.

@@ -61,15 +61,23 @@ public class MainActivity extends AppCompatActivity {
             Network wifi = networkMonitor.getWifiNetwork();
             Network cell = networkMonitor.getCellNetwork();
 
-            // Send both live NetworkHandle IDs across JNI into our Rust library!
             long wifiHandle = (wifi != null) ? wifi.getNetworkHandle() : 0L;
             long cellHandle = (cell != null) ? cell.getNetworkHandle() : 0L;
-            String rustMessage = NativeEngine.describeNetworks(wifiHandle, cellHandle);
-            Log.d(TAG, "Rust -> " + rustMessage);
-            rustStatus.setText(rustMessage != null ? rustMessage : "Rust: error creating string");
 
+            // Keep Java's TcpProbe running right above for side-by-side comparison.
             runProbe(NetworkMonitor.LABEL_WIFI, wifi, wifiProbeResult);
             runProbe(NetworkMonitor.LABEL_CELL, cell, cellProbeResult);
+
+            // Run Rust's Tokio + NDK dual-network probe (and NAT64 raw IPv4 test)
+            // on a background thread so we never block Android's UI thread.
+            rustStatus.setText("Rust (Tokio + NDK): Testing...");
+            new Thread(() -> {
+                String rustMessage = NativeEngine.probeNetworks(wifiHandle, cellHandle);
+                Log.d(TAG, "Rust probe -> " + rustMessage);
+                runOnUiThread(() -> rustStatus.setText(
+                        rustMessage != null ? rustMessage : "Rust: error creating string"
+                ));
+            }).start();
         });
     }
 

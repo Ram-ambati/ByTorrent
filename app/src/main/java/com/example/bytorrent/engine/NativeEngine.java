@@ -13,4 +13,8 @@ public class NativeEngine {
 
     // Must match the exact Rust function name in engine/bytorrent-android/src/lib.rs:
     public static native String describeNetworks(long wifiHandle, long cellHandle);
+
+    // M4: Runs simultaneous Wi-Fi + Cellular TCP probes + raw IPv4 NAT64 test inside Rust (Tokio).
+    // Call from a background thread (never on the UI thread!).
+    public static native String probeNetworks(long wifiHandle, long cellHandle);
 }
