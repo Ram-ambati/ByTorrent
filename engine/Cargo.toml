@@ -1,0 +1,10 @@
+# This is the Rust workspace root.
+# A "workspace" groups related Rust projects (called "crates") so they share
+
+[workspace]
+resolver = "2"
+
+# List of crates inside this workspace.
+members = [
+    "bytorrent-android",
+]

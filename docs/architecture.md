@@ -1,9 +1,10 @@
 # ByTorrent Architecture
 
-> **Status:** M0 Draft — Living Architecture Document  
+> **Status:** M0–M3 Verified on Device — Living Architecture Document  
 > **App Language:** Java 11 (Android Views, AppCompat, Material Components)  
 > **Engine Language:** Rust (custom from-scratch BitTorrent v1 MVP)  
 > **Native Bridge:** JNI  
+> **Test Log:** [testing-results.md](testing-results.md)
 
 ---
 
@@ -191,11 +192,12 @@ sequenceDiagram
 
 ### 5.2 Key Networking Rules
 
-1. **Per-network DNS is mandatory.** Never resolve a hostname using the device default resolver and then connect over a bound cellular socket. Use NDK's per-network resolver (`android_getaddrinfofornetwork`) or pass resolved addresses per `Network` from Java. Many cellular carriers run IPv6-only networks with NAT64/464XLAT; cross-network DNS results will fail or leak traffic.
-2. **Socket binding happens before `connect()`.** Every TCP socket (and future UDP socket) created for a peer or tracker on a given interface must be bound to that interface's `net_handle` via `android_setsocknetwork` prior to connecting.
-3. **Assume cellular is outbound-only.** Cellular connections typically sit behind strict Carrier-Grade NAT (CGNAT) and cannot accept unsolicited inbound peer connections. Keep listener sockets and future DHT/discovery traffic on Wi-Fi unless explicitly configured otherwise.
-4. **Treat `net_handle` as ephemeral.** Android can tear down, replace, or revalidate networks at any time (e.g., Wi-Fi roaming, switching LTE ↔ 5G). Every network event carries a generation/handle so stale sockets can be closed cleanly and never rebound blindly.
-5. **Graceful fallback.** On devices or carrier plans where Android refuses concurrent cellular alongside Wi-Fi, the engine must degrade seamlessly to single-network mode while surfacing the actual active network state to the user.
+1. **Per-network DNS is mandatory (verified in M2).** Never resolve a hostname using the device default resolver and then connect over a bound cellular socket. On real-device M2 testing, Wi-Fi resolved `api.ipify.org` to IPv4 (`172.67.74.152`) while cellular resolved it to an IPv6 NAT64 address (`64:ff9b::681a:dcd`); see [testing-results.md](testing-results.md). Use NDK's per-network resolver (`android_getaddrinfofornetwork`) or pass resolved addresses per `Network` from Java.
+2. **Handle raw IPv4 BitTorrent peers on IPv6-only NAT64 cellular (M4 risk item).** Compact tracker responses and DHT return raw IPv4 peer addresses without hostnames. On NAT64 cellular carriers (confirmed on our test device), Rust must not assume raw IPv4 sockets can connect directly—validate NAT64 synthesis via `android_getaddrinfofornetwork` (or network NAT64 prefix lookup) during M4.
+3. **Socket binding happens before `connect()`.** Every TCP socket (and future UDP socket) created for a peer or tracker on a given interface must be bound to that interface's `net_handle` via `android_setsocknetwork` prior to connecting.
+4. **Assume cellular is outbound-only.** Cellular connections typically sit behind strict Carrier-Grade NAT (CGNAT) and cannot accept unsolicited inbound peer connections. Keep listener sockets and future DHT/discovery traffic on Wi-Fi unless explicitly configured otherwise.
+5. **Treat `net_handle` as ephemeral.** Android can tear down, replace, or revalidate networks at any time (e.g., Wi-Fi roaming, switching LTE ↔ 5G). Every network event carries a generation/handle so stale sockets can be closed cleanly and never rebound blindly.
+6. **Graceful fallback.** On devices or carrier plans where Android refuses concurrent cellular alongside Wi-Fi, the engine must degrade seamlessly to single-network mode while surfacing the actual active network state to the user.
 
 ### 5.3 Network Preference Modes
 
@@ -302,24 +304,24 @@ On restart after a crash or OS kill, the engine loads its checkpoint, reconciles
 
 ## 11. Milestone Mapping (M0–M8)
 
-| Milestone | Goal | Key Deliverable / Exit Criteria |
-|---|---|---|
-| **M0** | Finalize architecture & project structure | Approved `docs/architecture.md`, repo layout, v1 MVP boundary, and JNI/transport contract. |
-| **M1** | Android network discovery | Java `NetworkMonitor` discovers Wi-Fi & cellular concurrently, logs handles, capabilities, metered flags, and lifecycle changes. |
-| **M2** | Simultaneous Wi-Fi + cellular TCP connections | Proof that two independent TCP streams bind to separate networks on device, resolve DNS per network, and survive single-link drops. |
-| **M3** | Rust integration through JNI | Minimal `bytorrent-android` `cdylib` loaded by Java; passes `NetworkHandle` values and returns status snapshots cleanly (including with R8 rules). |
-| **M4** | Basic Rust networking engine | Platform-agnostic transport trait + async/threaded I/O runtime running on desktop (`bytorrent-cli`) and Android using NDK `android_setsocknetwork`. |
-| **M5** | BitTorrent protocol implementation | Complete v1 MVP (Section 7): downloads and verifies a real single- and multi-file torrent end-to-end with resume support. |
-| **M6** | Multiple torrent downloads | Concurrent session management, queuing, per-torrent limits, shared disk/connection budgets, and selective file groundwork. |
-| **M7** | Adaptive multi-network scheduling | Block-level shared state, BDP-aware pipelining, endgame/block stealing, failover, and hard cellular quota enforcement verified on simulator + device. |
-| **M8** | Complete Android application | Polished Java/Material UI, background service with `onTimeout` / transfer-job handling, persistent settings & quotas, storage export, and optional post-MVP extensions. |
+| Milestone | Goal | Status | Key Deliverable / Exit Criteria |
+|---|---|---|---|
+| **M0** | Finalize architecture & project structure | ✅ Done (`30a9c9c`) | Approved `docs/architecture.md`, repo layout, folder READMEs, v1 MVP boundary, and JNI/transport contract. |
+| **M1** | Android network discovery | ✅ Done (`3525e03`) | Java `NetworkMonitor` discovers Wi-Fi & cellular concurrently with distinct handles, validated/metered flags, and speed estimates. Verified on device ([testing-results.md](testing-results.md)). |
+| **M2** | Simultaneous Wi-Fi + cellular TCP connections | ✅ Done (`0819040`) | `TcpProbe` confirmed simultaneous dual-egress public IPs and live IPv6 NAT64 DNS on cellular ([testing-results.md](testing-results.md)). |
+| **M3** | Rust integration through JNI | ✅ Done | `bytorrent-android` `cdylib` built with `cargo-ndk` (`arm64-v8a`, NDK `30.0.16248370`), loaded via `NativeEngine`, passes live `NetworkHandle` values across JNI; R8 keep rule added. |
+| **M4** | Basic Rust networking engine | ⏭ Next | Platform-agnostic transport trait + async/threaded I/O runtime running on desktop (`bytorrent-cli`) and Android using NDK `android_setsocknetwork` (incl. NAT64 IPv4-literal check). |
+| **M5** | BitTorrent protocol implementation | Pending | Complete v1 MVP (Section 7): downloads and verifies a real single- and multi-file torrent end-to-end with resume support. |
+| **M6** | Multiple torrent downloads | Pending | Concurrent session management, queuing, per-torrent limits, shared disk/connection budgets, and selective file groundwork. |
+| **M7** | Adaptive multi-network scheduling | Pending | Block-level shared state, BDP-aware pipelining, endgame/block stealing, failover, and hard cellular quota enforcement verified on simulator + device. |
+| **M8** | Complete Android application | Pending | Polished Java/Material UI, background service with `onTimeout` / transfer-job handling, persistent settings & quotas, storage export, and optional post-MVP extensions. |
 
 ---
 
-## 12. Open Decisions to Lock in M0
+## 12. Remaining Open Decisions (Lock Before M4)
 
 - [ ] **Rust concurrency model:** Async runtime (e.g., `tokio` with custom socket binding) vs. event loop / dedicated worker threads (`mio` or blocking threads).
-- [ ] **Cargo-to-Gradle build integration:** Manual `cargo-ndk` build script vs. Gradle plugin invoking `cargo-ndk`, and target ABIs (`arm64-v8a` only for dev vs. + `x86_64` for emulator).
-- [ ] **Per-network DNS location:** Call NDK `android_getaddrinfofornetwork` directly in Rust vs. ask Java's `Network.getAllByName()` across JNI.
+- [x] **Initial Cargo-to-Android build toolchain (M3):** `cargo-ndk 4.1.2` + NDK `30.0.16248370` targeting `arm64-v8a` (can add `x86_64` / Gradle automation later).
+- [ ] **Per-network DNS & NAT64 strategy:** Call NDK `android_getaddrinfofornetwork` directly in Rust (including verifying IPv4-literal NAT64 synthesis) vs. Java `Network.getAllByName()` across JNI.
 - [ ] **Background execution primitive for M8:** Foreground service (`dataSync` with `onTimeout` checkpointing) vs. User-Initiated Data Transfer jobs (or hybrid).
 - [ ] **App-side metadata store:** SQLite directly, Room (usable from Java via annotation processor), or lightweight JSON/SharedPreferences for early milestones.

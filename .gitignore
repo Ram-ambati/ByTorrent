@@ -14,3 +14,5 @@
 .cxx
 local.properties
 /temp/
+/engine/target/
+/app/src/main/jniLibs/

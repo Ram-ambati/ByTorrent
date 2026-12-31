@@ -1,5 +1,6 @@
 package com.example.bytorrent.ui;
 
+import android.annotation.SuppressLint;
 import android.net.Network;
 import android.os.Bundle;
 import android.util.Log;
@@ -10,6 +11,7 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.example.bytorrent.R;
+import com.example.bytorrent.engine.NativeEngine;
 import com.example.bytorrent.network.NetworkMonitor;
 import com.example.bytorrent.network.TcpProbe;
 
@@ -22,6 +24,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView cellStatus;
     private TextView wifiProbeResult;
     private TextView cellProbeResult;
+    private TextView rustStatus;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -34,6 +37,7 @@ public class MainActivity extends AppCompatActivity {
         Button searchButton = findViewById(R.id.search_button);
         wifiProbeResult = findViewById(R.id.wifi_probe_result);
         cellProbeResult = findViewById(R.id.cell_probe_result);
+        rustStatus = findViewById(R.id.rust_status);
 
         // Create NetworkMonitor and pass a listener lambda:
         // Whenever NetworkMonitor calls listener.onNetworkStatusChanged(label, status),
@@ -57,6 +61,13 @@ public class MainActivity extends AppCompatActivity {
             Network wifi = networkMonitor.getWifiNetwork();
             Network cell = networkMonitor.getCellNetwork();
 
+            // Send both live NetworkHandle IDs across JNI into our Rust library!
+            long wifiHandle = (wifi != null) ? wifi.getNetworkHandle() : 0L;
+            long cellHandle = (cell != null) ? cell.getNetworkHandle() : 0L;
+            String rustMessage = NativeEngine.describeNetworks(wifiHandle, cellHandle);
+            Log.d(TAG, "Rust -> " + rustMessage);
+            rustStatus.setText(rustMessage != null ? rustMessage : "Rust: error creating string");
+
             runProbe(NetworkMonitor.LABEL_WIFI, wifi, wifiProbeResult);
             runProbe(NetworkMonitor.LABEL_CELL, cell, cellProbeResult);
         });
@@ -67,6 +78,7 @@ public class MainActivity extends AppCompatActivity {
      *   1. Android never throws NetworkOnMainThreadException.
      *   2. Wi-Fi and Cellular run in parallel instead of waiting for each other.
      */
+    @SuppressLint("SetTextI18n")
     private void runProbe(String label, Network network, TextView targetView) {
         targetView.setText(label + " IP: Testing...");
 

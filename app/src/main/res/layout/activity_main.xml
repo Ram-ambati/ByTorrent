@@ -42,4 +42,10 @@
         android:layout_marginBottom="16dp"
         android:text="@string/cell_probe_result" />
 
+    <TextView
+        android:id="@+id/rust_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/rust_no_status" />
+
 </LinearLayout>
