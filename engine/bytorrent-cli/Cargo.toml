@@ -1,0 +1,8 @@
+[package]
+name = "bytorrent-cli"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bytorrent-core = { path = "../bytorrent-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

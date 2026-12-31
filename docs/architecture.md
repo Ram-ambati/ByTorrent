@@ -1,164 +1,173 @@
 # ByTorrent Architecture
 
-> **Status:** M0–M3 Verified on Device — Living Architecture Document  
-> **App Language:** Java 11 (Android Views, AppCompat, Material Components)  
-> **Engine Language:** Rust (custom from-scratch BitTorrent v1 MVP)  
-> **Native Bridge:** JNI  
+> **Status:** M0–M3 Verified on Device · Refactored for Production-Grade Tokio Architecture (M0–M12)  
+> **App Language:** Java 11 (Android XML Views + Material 3)  
+> **Engine Language:** Rust + **Tokio** (custom, platform-agnostic BitTorrent engine)  
+> **Native Bridge:** JNI (initial integration; swappable behind thin adapter if needed)  
+> **Database:** SQLite via Room  
 > **Test Log:** [testing-results.md](testing-results.md)
 
 ---
 
-## 1. Purpose & Core Decisions
+## 1. Product Identity & Vision
 
-ByTorrent is an Android-native BitTorrent downloader that combines **Wi-Fi** and **cellular data** simultaneously using a custom Rust engine and adaptive block-level scheduling.
+> **ByTorrent:** An intelligent, production-grade BitTorrent client that uses every available network intelligently, maximizes download performance, and remains reliable under real-world conditions.
 
-### Locked Architectural Decisions
+Three core pillars define everything in this architecture:
 
-| Area | Decision | Rationale |
-|---|---|---|
-| **Android language** | Java 11 | Matches project configuration (`sourceCompatibility` / `targetCompatibility` = Java 11) and team choice. No Kotlin runtime or compiler plugin required. |
-| **Android UI** | XML Views + Material Components | Matches existing dependencies (`appcompat`, `material`). Keeps build surface minimal during early milestones. |
-| **Torrent engine** | Custom Rust engine, built from scratch (Option A) | Full control over socket binding, per-network state, and block scheduling; maximizes systems/protocol learning. |
-| **Protocol scope (MVP)** | BitTorrent v1 only | Prevents protocol creep from blocking multi-network validation. Extensions (magnets, DHT, uTP, v2) are deferred past M5. |
-| **Native boundary** | JNI (`native` methods in Java) | Direct, dependency-light fit for Java; passes primitive values, strings, byte arrays, and compact snapshots without extra code-generation layers. |
-| **Multi-network binding** | Android `Network.getNetworkHandle()` + NDK multinetwork APIs | Avoids wrapping raw file descriptors into Java `FileDescriptor` objects and keeps socket creation and DNS resolution inside Rust. |
-| **Development workflow** | Desktop-first engine validation | Transport abstraction lets the Rust engine run and be stress-tested on desktop before deploying to Android hardware. |
+1. **True multi-network downloading** — Intelligently schedule peer connections across **Wi-Fi**, **Cellular**, and **Ethernet** (where Android/hardware permits), with graceful fallback to single-network mode.
+2. **Reliability** — Transfers survive network switching, disconnects, app process termination, OS limits, device restarts, low storage, and malformed peer traffic.
+3. **Transparency** — Users see real, measured per-network speeds, active connection counts, data consumption, and clear reasons for scheduler decisions (never passing off OS estimates as measured throughput).
 
-### Current Project Baseline
-
-- **Package / Namespace:** `com.example.bytorrent`
-- **SDK Levels:** `minSdk = 29`, `compileSdk = 37`, `targetSdk = 37`
-- **Build System:** Gradle (AGP `9.5.3`) with single `:app` module
-- **Release Optimization:** Enabled with keep rules scoped in `app/keepRules/rules.keep` (must preserve JNI entry points and callback signatures once added)
-- **Existing Dependencies:** `androidx.appcompat`, `com.google.android.material`, JUnit, Espresso
+### Reality Check on Multi-Network Aggregation
+Ordinary TCP connections cannot be split across Wi-Fi and cellular. Aggregation comes from maintaining **multiple independent peer connections bound to different network interfaces** sharing one torrent piece/block scheduler. Actual gains depend on swarm peer availability, link stability, carrier policies, OEM behavior, and radio hardware—so graceful single-network fallback is a core requirement, not an edge case.
 
 ---
 
-## 2. High-Level System Architecture
+## 2. Locked Technology Stack
+
+| Component | Decision | Rationale |
+|---|---|---|
+| **Android language** | Java 11 | Matches existing project config and team choice. No Kotlin runtime required. |
+| **UI** | XML Views + Material 3 | Builds directly on existing `appcompat` + `material` setup. |
+| **Torrent engine** | Custom Rust engine (from scratch) | Full control over socket binding, per-network state, security hardening, and scheduling. |
+| **Async runtime** | **Tokio** | Scales cleanly to many concurrent peers, timers, trackers, DHT, and async disk coordination. |
+| **Android integration** | JNI (`native` methods in Java) | Thin, direct bridge passing primitives, handles, and batched snapshots. |
+| **Network discovery** | Android `ConnectivityManager` | Tracks Wi-Fi, Cellular, Ethernet, metered status, validation, and `NetworkHandle` IDs. |
+| **Native network binding** | Android NDK (`multinetwork.h`) | Binds Rust sockets (`android_setsocknetwork`) and resolves DNS per network (`android_getaddrinfofornetwork`). |
+| **App database** | SQLite via **Room** (Java annotation processor) | Versioned schema migrations, typed queries, reliable UI/queue persistence. |
+| **Background execution** | Foreground Service (+ transfer-job evaluation) | Long-running transfers with `onTimeout` checkpointing on Android 15+ (`targetSdk = 37`). |
+| **Build system** | Gradle (AGP `9.5.3`) + Cargo / `cargo-ndk` | Keeps Android and Rust builds cleanly decoupled. |
+| **Testing** | Rust unit/integration/simulator tests + Android instrumentation tests | Deterministic desktop testing before on-device validation. |
+| **Crash reporting** | Sentry (or equivalent, opt-in/privacy-respecting) | Added in pre-release hardening (M11–M12). |
+
+### Current Project Baseline
+- **Package / Namespace:** `com.example.bytorrent`
+- **SDK Levels:** `minSdk = 29`, `compileSdk = 37`, `targetSdk = 37`
+- **Rust Toolchain (Verified M3):** `rustc 1.101.0`, `aarch64-linux-android`, `cargo-ndk 4.1.2`, Android NDK `30.0.16248370`
+- **Keep Rules:** `app/src/main/keepRules/rules.keep` (keeps `NativeEngine` JNI signatures)
+- **Ignored Build/Local Artifacts:** `/engine/target/`, `/app/src/main/jniLibs/`, `/temp/`
+
+---
+
+## 3. High-Level System Architecture
+
+The torrent protocol engine stays **strictly independent of Android** so the same Rust core can target Android, Windows, Linux, and future companion apps.
 
 ```mermaid
 flowchart TD
-    subgraph Android["Android App Layer (Java 11)"]
-        UI["Activities / Fragments (XML + Material)"]
-        SVC["Download Foreground Service / Transfer Jobs"]
-        NET["NetworkMonitor (ConnectivityManager)"]
-        STORE["App DB & Preferences"]
+    subgraph Android["Android App (Java 11 + XML/Material 3)"]
+        UI["5-Section UI (Dashboard / Details / Network Monitor / Library / Settings)"]
+        SVC["Foreground Service & Job Scheduler"]
+        PERM["Permissions & Notifications"]
+        NETMON["NetworkMonitor (ConnectivityManager)"]
+        ROOM["App DB (SQLite / Room) & File Export UI"]
     end
 
-    subgraph Bridge["JNI Boundary"]
+    subgraph Bridge["JNI Boundary (Thin Adapter)"]
         JNI["NativeEngine (Java native methods & callbacks)"]
-        SHIM["Rust JNI Crate (bytorrent-android)"]
+        SHIM["bytorrent-android (JNI cdylib + NDK multinetwork)"]
     end
 
-    subgraph Engine["Rust Core Engine (Platform-Agnostic)"]
-        SESS["Session & Lifecycle Manager"]
-        SCHED["Adaptive Multi-Network Block Scheduler"]
-        QUOTA["Bandwidth & Cellular Quota Enforcer"]
-        BT["BitTorrent v1 Protocol Layer"]
-        DISK["Storage, Hashing & Resume Manager"]
-        IFACE["Transport Trait (Socket & DNS Abstraction)"]
+    subgraph Core["bytorrent-core (Rust + Tokio, Platform-Agnostic)"]
+        subgraph Torrent["torrent/"]
+            META["metadata / trackers / discovery (DHT, PEX)"]
+            PEER["peers / protocol / upload"]
+            PIECE["pieces / scheduler / verification"]
+            STORE["storage / resume"]
+        end
+        subgraph Net["network/"]
+            TRANS["transport trait (socket + DNS)"]
+            NSCHED["adaptive multi-network scheduler"]
+            MON["per-network monitoring (RTT, loss, throughput)"]
+            POL["policies & quota enforcer"]
+        end
     end
 
-    subgraph Platform["OS / Native Networking"]
-        NDK["Android NDK (multinetwork.h)"]
-        WIFI["Wi-Fi Interface"]
-        CELL["Cellular Interface"]
+    subgraph Paths["Multiple Network Paths"]
+        WIFI["Wi-Fi"]
+        CELL["Cellular"]
+        ETH["Ethernet"]
     end
 
     UI <--> SVC
-    SVC <--> STORE
-    NET -->|"NetworkHandle + capabilities"| SVC
+    UI <--> ROOM
+    SVC <--> PERM
+    NETMON -->|"NetworkHandle + metadata"| SVC
     SVC <--> JNI
     JNI <--> SHIM
-    SHIM <--> SESS
+    SHIM <--> Torrent
+    SHIM <--> Net
 
-    SESS --> SCHED
-    SESS --> BT
-    SESS --> DISK
-    SCHED --> QUOTA
-    SCHED <--> BT
-    BT --> IFACE
+    Torrent <--> NSCHED
+    NSCHED --> POL
+    NSCHED <--> MON
+    PEER --> TRANS
+    META --> TRANS
+    TRANS --> SHIM
 
-    IFACE --> NDK
-    NDK --> WIFI
-    NDK --> CELL
+    SHIM --> WIFI
+    SHIM --> CELL
+    SHIM --> ETH
 ```
 
 ---
 
-## 3. Planned Repository Layout
-
-The repository separates the Android application from platform-agnostic Rust crates so the core engine can be built, unit-tested, and simulated on desktop without Android tooling.
+## 4. Repository & Modular Engine Layout
 
 ```text
 ByTorrent/
-├── app/                              # Android application module (Java 11)
+├── app/                                      # Android application module (Java 11)
 │   └── src/main/
 │       ├── java/com/example/bytorrent/
-│       │   ├── ui/                   # Activities, fragments, adapters, view state
-│       │   ├── service/              # Background download service & job scheduling
-│       │   ├── network/              # ConnectivityManager callbacks & network state
-│       │   ├── storage/              # App-owned metadata DB, preferences, file export
-│       │   └── engine/               # JNI wrapper class & Java-side snapshot models
-│       ├── res/                      # XML layouts, themes, strings, drawables
-│       ├── keepRules/                # ProGuard / R8 keep rules (incl. JNI signatures)
+│       │   ├── ui/                           # Dashboard, Details, Network Monitor, Library, Settings
+│       │   ├── service/                      # Foreground service, notifications, lifecycle/timeout recovery
+│       │   ├── network/                      # ConnectivityManager callbacks, handles, device telemetry
+│       │   ├── storage/                      # Room DB (SQLite), preferences, completed file export
+│       │   └── engine/                       # NativeEngine JNI wrapper & snapshot models
+│       ├── res/                              # XML layouts, Material 3 themes, strings, drawables
+│       ├── keepRules/rules.keep              # R8 keep rules for JNI methods/callbacks
 │       └── AndroidManifest.xml
-├── engine/                           # Proposed Rust Cargo workspace
+│
+├── engine/                                   # Rust Cargo workspace
 │   ├── Cargo.toml
-│   ├── bytorrent-core/               # Platform-agnostic engine (bencode, BT v1, scheduler, disk)
-│   ├── bytorrent-android/            # JNI cdylib wrapper + Android NDK multinetwork transport
-│   └── bytorrent-cli/                # Desktop CLI runner & dual-link simulator (M4–M7 testing)
-├── docs/
-│   └── architecture.md               # This document
-├── gradle/
-├── build.gradle.kts
-└── settings.gradle.kts
+│   ├── bytorrent-core/                       # Platform-agnostic engine (Tokio, zero Android deps)
+│   │   └── src/
+│   │       ├── torrent/
+│   │       │   ├── metadata/                 # .torrent & magnet metadata parsing + strict validation
+│   │       │   ├── trackers/                 # HTTP/HTTPS (then UDP) tracker clients
+│   │       │   ├── discovery/                # Peer discovery orchestration, DHT (BEP-5), PEX (BEP-11)
+│   │       │   ├── peers/                    # Peer lifecycle, scoring, choke/unchoke, rate tracking
+│   │       │   ├── protocol/                 # BitTorrent wire framing & safe message parsing
+│   │       │   ├── pieces/                   # Shared piece/block bitmap & availability tracking
+│   │       │   ├── scheduler/                # Rarest-first, block leases, pipelining, endgame stealing
+│   │       │   ├── storage/                  # Random-access file I/O, path safety, disk checks
+│   │       │   ├── verification/             # SHA-1 (later SHA-256) piece integrity checks
+│   │       │   ├── upload/                   # Upload/seeding limits & fair tit-for-tat rules
+│   │       │   └── resume/                   # Crash-safe atomic resume checkpoints
+│   │       └── network/
+│   │           ├── transport/                # Socket/DNS abstraction trait (mockable on desktop)
+│   │           ├── scheduler/                # Dynamic multi-network request distribution
+│   │           ├── monitoring/               # Measured throughput, RTT, loss, failure rates
+│   │           └── policies/                 # Cost/quota/metered/battery/thermal rules
+│   │
+│   ├── bytorrent-android/                    # Android JNI cdylib + NDK transport adapter
+│   │   └── src/
+│   │       ├── lib.rs                        # JNI entry points & batched snapshot marshaling
+│   │       └── android/                      # NDK multinetwork binding, per-network DNS, NAT64 handling
+│   │
+│   └── bytorrent-cli/                        # Desktop runner & simulated multi-link test harness
+│
+└── docs/
+    ├── architecture.md                       # This document
+    └── testing-results.md                    # Verified on-device & simulator test log
 ```
 
-*(Exact crate names and Gradle Cargo-NDK integration details are finalized before M3.)*
+*(Today `bytorrent-android` exists from M3; `bytorrent-core` and `bytorrent-cli` are added starting in M4.)*
 
 ---
 
-## 4. Layer Responsibilities
-
-### 4.1 Android App Layer (Java)
-
-- **UI (`ui/`):** Displays torrent list, per-torrent progress, per-network speeds (Wi-Fi vs. cellular), connection states, quota usage, and network mode controls. Polls or subscribes to throttled engine snapshots; never drives protocol logic.
-- **Network Monitor (`network/`):**
-  - Registers default and explicit network requests with `ConnectivityManager`.
-  - Explicitly requests cellular (`TRANSPORT_CELLULAR` + `NET_CAPABILITY_INTERNET`) when the user selects a mode permitting cellular alongside Wi-Fi.
-  - Tracks availability, metered status, downstream/upstream estimates, and `Network.getNetworkHandle()` (`long`) for each active network.
-  - Pushes network additions, updates, and losses across JNI into the engine.
-- **Download Service (`service/`):** Owns the engine lifecycle across UI closures, handles foreground notifications, coordinates pause/resume on OS timeouts or shutdown signals, and manages WakeLock/WifiLock policies where justified.
-- **App Storage (`storage/`):** Stores user settings, network preferences, quota configurations, UI history, and pointers to active download directories.
-
-### 4.2 JNI Boundary
-
-Keep the JNI surface **coarse-grained and command/snapshot oriented**:
-
-- **Java → Rust commands:** Initialize/shutdown engine, register/update/remove network handle, set network mode and speed/quota caps, add/pause/resume/remove torrent, query progress snapshot.
-- **Rust → Java callbacks (minimal):** Critical state transitions (completed, error, quota exhausted, engine stopped) and optional structured log forwarding.
-- **Snapshot-based UI updates:** Prefer periodic batched snapshots (e.g., byte arrays or flat structs) over firing high-frequency per-block JNI callbacks into Java.
-- **Thread safety:** Keep all hot-path socket I/O, hashing, and disk writes strictly inside Rust threads; never hold UI or main-thread locks across JNI calls.
-- **R8 / ProGuard safety:** Keep every Java class/method referenced from Rust (both `native` declarations and callback targets) in `app/keepRules/rules.keep`.
-
-### 4.3 Rust Core Engine (`bytorrent-core`)
-
-Must compile cleanly with **no Android dependencies**. Organized into distinct internal modules:
-
-- **Transport abstraction:** Trait/interface for opening TCP streams (and later UDP sockets) and resolving DNS names *scoped to a specific logical network ID*.
-- **Bencode & metadata parser:** Strict decoding of `.torrent` files (single-file and multi-file v1 layout, piece length, concatenated SHA-1 hashes, announce URLs).
-- **Tracker client (MVP: HTTP):** Compact peer-list announcements, interval scheduling, error backoff, and per-network announce separation where appropriate.
-- **Peer wire state machine:** Handshake, keep-alive, choke/unchoke, interested/not-interested, bitfield, have, request, piece, cancel, and timeout handling.
-- **Session manager:** Coordinates multiple concurrent torrents, peer lifecycle, global limits, and shutdown/checkpoint orchestration.
-- **Shared piece/block state:** Single source of truth for piece completion, verified SHA-1 status, and in-flight 16 KiB block leases across *all* networks.
-- **Adaptive multi-network scheduler:** Assigns block requests across active networks based on measured throughput, RTT, queue health, and policy constraints.
-- **Quota & rate-limit enforcer:** Enforces per-network byte budgets and speed caps *below* the scheduler (including protocol overhead and retries).
-- **Disk & resume manager:** Random-access piece reads/writes, SHA-1 verification, crash-safe bitfield/resume state persistence, and graceful handling of I/O errors (e.g., disk full).
-
----
-
-## 5. Multi-Network Architecture
+## 5. Multi-Network Engine Design
 
 ### 5.1 Lifecycle & Binding Sequence
 
@@ -168,160 +177,183 @@ sequenceDiagram
     participant Net as Java NetworkMonitor
     participant CM as Android ConnectivityManager
     participant JNI as JNI Bridge
-    participant Engine as Rust Engine
+    participant Core as Rust Engine (Tokio)
     participant NDK as Android NDK (multinetwork.h)
 
-    User->>Net: Select "Combined Mode"
-    Net->>CM: Request Wi-Fi & Cellular networks
-    CM-->>Net: onAvailable(wifiNet) -> wifiHandle
-    Net->>JNI: onNetworkAvailable(WIFI, wifiHandle, metered=false)
-    JNI->>Engine: Register logical network WIFI
-    CM-->>Net: onAvailable(cellNet) -> cellHandle
-    Net->>JNI: onNetworkAvailable(CELLULAR, cellHandle, metered=true)
-    JNI->>Engine: Register logical network CELLULAR
+    User->>Net: Select "Wi-Fi + Cellular" (or Ethernet)
+    Net->>CM: Request available transports
+    CM-->>Net: onAvailable(wifi) -> wifiHandle
+    Net->>JNI: registerNetwork(WIFI, wifiHandle, metered=false)
+    CM-->>Net: onAvailable(cell) -> cellHandle
+    Net->>JNI: registerNetwork(CELLULAR, cellHandle, metered=true)
+    CM-->>Net: onAvailable(eth) -> ethHandle (if present)
+    Net->>JNI: registerNetwork(ETHERNET, ethHandle, metered=false)
 
-    Engine->>NDK: Resolve tracker/peer host via network handle
-    Engine->>NDK: Create socket & bind via android_setsocknetwork(handle, fd)
-    Note over Engine,NDK: Separate DNS and sockets per logical network
+    Core->>NDK: Resolve host per network handle
+    Core->>NDK: Create socket & android_setsocknetwork(handle, fd)
+    Note over Core,NDK: Separate DNS, socket binding & accounting per path
 
-    CM-->>Net: onLost(cellNet)
-    Net->>JNI: onNetworkLost(CELLULAR)
-    JNI->>Engine: Drain cellular peers & release in-flight block leases
-    Engine->>Engine: Reassign unfinished blocks to remaining WIFI peers
+    CM-->>Net: onLost(wifi)
+    Net->>JNI: removeNetwork(WIFI, wifiHandle)
+    JNI->>Core: Fail Wi-Fi sockets, release block leases, keep Cellular/Ethernet going
+    Core->>Core: Reassign unfinished blocks & open replacement peers on healthy paths
 ```
 
-### 5.2 Key Networking Rules
+### 5.2 Hard Networking Rules (Including M2 Real-Device Findings)
 
-1. **Per-network DNS is mandatory (verified in M2).** Never resolve a hostname using the device default resolver and then connect over a bound cellular socket. On real-device M2 testing, Wi-Fi resolved `api.ipify.org` to IPv4 (`172.67.74.152`) while cellular resolved it to an IPv6 NAT64 address (`64:ff9b::681a:dcd`); see [testing-results.md](testing-results.md). Use NDK's per-network resolver (`android_getaddrinfofornetwork`) or pass resolved addresses per `Network` from Java.
-2. **Handle raw IPv4 BitTorrent peers on IPv6-only NAT64 cellular (M4 risk item).** Compact tracker responses and DHT return raw IPv4 peer addresses without hostnames. On NAT64 cellular carriers (confirmed on our test device), Rust must not assume raw IPv4 sockets can connect directly—validate NAT64 synthesis via `android_getaddrinfofornetwork` (or network NAT64 prefix lookup) during M4.
-3. **Socket binding happens before `connect()`.** Every TCP socket (and future UDP socket) created for a peer or tracker on a given interface must be bound to that interface's `net_handle` via `android_setsocknetwork` prior to connecting.
-4. **Assume cellular is outbound-only.** Cellular connections typically sit behind strict Carrier-Grade NAT (CGNAT) and cannot accept unsolicited inbound peer connections. Keep listener sockets and future DHT/discovery traffic on Wi-Fi unless explicitly configured otherwise.
-5. **Treat `net_handle` as ephemeral.** Android can tear down, replace, or revalidate networks at any time (e.g., Wi-Fi roaming, switching LTE ↔ 5G). Every network event carries a generation/handle so stale sockets can be closed cleanly and never rebound blindly.
-6. **Graceful fallback.** On devices or carrier plans where Android refuses concurrent cellular alongside Wi-Fi, the engine must degrade seamlessly to single-network mode while surfacing the actual active network state to the user.
+1. **Per-network DNS is mandatory (verified in M2).** On our test phone, Wi-Fi resolved `api.ipify.org` to IPv4 (`172.67.74.152`) while cellular resolved it to an **IPv6 NAT64** address (`64:ff9b::681a:dcd`); see [testing-results.md](testing-results.md). Always resolve hostnames using the target network's handle (`android_getaddrinfofornetwork` or per-network Java lookup).
+2. **Raw IPv4 peer connects on NAT64 cellular (M4 validation item).** Compact tracker responses and DHT return raw IPv4 peer addresses without hostnames. On IPv6-only NAT64 cellular carriers, validate NAT64 address synthesis (`android_getaddrinfofornetwork` on numeric IPv4 literals or NAT64 prefix lookup) during M4.
+3. **Bind before `connect()`.** Every TCP (and future UDP) socket must be bound to its logical network handle via `android_setsocknetwork` prior to connecting.
+4. **Assume cellular is outbound-only.** Strict CGNAT prevents inbound peer connections on most carriers. Keep listener sockets and inbound discovery primarily on Wi-Fi/Ethernet.
+5. **Treat `NetworkHandle` as ephemeral.** Carry a generation/handle on every registration and removal event so stale `onLost` callbacks never evict a newer network.
+6. **Continuous failure recovery.** Losing Wi-Fi mid-transfer (even on a 20 GB torrent) must release in-flight block leases, keep cellular/Ethernet transfers running, open replacement connections on surviving paths, and automatically re-adopt Wi-Fi when it returns—with zero user intervention.
 
-### 5.3 Network Preference Modes
+### 5.3 Intelligent Network Manager & Adaptive Scheduler
 
-| Mode | Wi-Fi | Cellular | Behavior |
-|---|---|---|---|
-| **Wi-Fi Only** | Enabled | Disabled | Do not request cellular network. Pause if Wi-Fi is lost. |
-| **Cellular Only** | Disabled | Enabled | Only bind to cellular; strictly enforces cellular quota. |
-| **Wi-Fi Preferred** | Primary | Standby / Fallback | Use Wi-Fi whenever validated; shift to cellular only when Wi-Fi is unavailable or unusable (respecting quota). |
-| **Combined** | Active | Active | Maintain peers on both interfaces; scheduler stripes blocks adaptively while enforcing cellular quota and budget rules. |
+**Measured signals tracked per network:**
+- Availability & validation state
+- Measured download & upload throughput *(distinct from Android's rough estimates)*
+- Latency (RTT), jitter, and connection stability
+- Packet loss / failed connects / stalled requests
+- Metered vs. unmetered flag
+- User data limits & speed caps
+- Device battery saver & thermal pressure signals
 
----
+**Adaptive allocation & shared piece/block scheduler:**
+- One **shared view** of pieces and **16 KiB blocks** across all peer connections on every network.
+- Dynamically adjust per-network request pipelines as throughput/RTT changes (e.g., if Wi-Fi congests, reduce new Wi-Fi assignments and shift work to Cellular/Ethernet; ramp Wi-Fi back up gradually as it recovers).
+- Track block leases to prevent unnecessary duplicate requests, reassign stalled requests, prioritize rare/useful pieces, and use endgame stealing near completion.
+- Detect when adding a secondary network *hurts* performance (excessive retries, stalling, high latency overhead) and back off automatically.
+- **Hard quota enforcement lives below the scheduler:** count payload, framing, tracker traffic, and retries against cellular budgets with soft-warning and hard-stop thresholds (plus hysteresis to prevent flapping).
 
-## 6. Adaptive Block Scheduler & Quota Enforcement
+### 5.4 User Policies & Data-Cost Estimator
 
-### 6.1 Why Block-Level (Not Piece-Level)
-
-Statically assigning whole pieces (e.g., even pieces on Wi-Fi, odd pieces on cellular) causes head-of-line blocking: if one interface slows down or stalls, completion waits indefinitely for the last few blocks of its assigned piece.
-
-Instead, ByTorrent uses a **shared torrent state** across all networks and schedules at the **16 KiB block level**:
-
-- Every peer connection is tagged with its logical network (`WIFI`, `CELLULAR`, or future virtual test link).
-- Block leases track which peer/network currently owns each requested block and when it was dispatched.
-- A slow or dropped network releases its uncompleted block leases so other peers—on the same or another network—can immediately take over.
-
-### 6.2 Core Scheduling Principles (M7)
-
-- **Adaptive request pipelining:** Adjust per-peer/per-network in-flight request queue depth based on measured throughput and RTT (bandwidth-delay product awareness) rather than fixed constants.
-- **Slow-link protection & stealing (endgame):** When nearing completion—or when a block lease exceeds an adaptive timeout—allow a faster interface to issue duplicate requests and cancel the losing request upon arrival.
-- **Cost-aware preference:** Even in Combined mode, avoid spending cellular budget on idle chatter, duplicate speculative requests, or seeding unless explicitly enabled.
-- **Rarest-first selection:** Preserve healthy swarm piece distribution while allowing fast-start/sequential bias only if explicitly requested later.
-
-### 6.3 Cellular Quota Enforcement
-
-Quota checks live **below the scheduler** at the transport accounting boundary:
-
-- Count **all** bytes transferred over cellular (payload, BitTorrent framing, tracker traffic, and retried blocks; note clearly in UI that OS/carrier L2/L3 overhead may cause small variance).
-- Support configurable **soft warning** threshold and **hard stop** threshold (with hysteresis so oscillating measurements don't flap connections).
-- Separate download quota from optional upload/seeding policy.
-- Default behavior on quota exhaustion: stop new cellular requests, close cellular peer connections cleanly, and continue on Wi-Fi if available.
-
----
-
-## 7. BitTorrent v1 MVP Scope & Non-Goals
-
-Deliberate scope boundary for **M5**:
-
-| In Scope (M5 MVP) | Deferred (Post-M5 / Future) |
+| Policy | Example |
 |---|---|
-| Bencode parser & encoder | BitTorrent v2 (SHA-256 / hybrid torrents) |
-| `.torrent` metadata parsing (v1, single & multi-file) | Magnet links & metadata exchange (BEP-9) |
-| HTTP/HTTPS tracker announces (compact peers) | UDP trackers (BEP-15) |
-| TCP peer wire protocol (handshake, bitfield, have, choke/unchoke, interested, request, piece, cancel, keep-alive) | DHT (BEP-5) and PEX (BEP-11) |
-| 16 KiB block pipelining & basic rarest-first + endgame | uTP / LEDBAT congestion control (BEP-29) |
-| Random-access disk I/O & SHA-1 piece verification | Protocol encryption (MSE / PE) |
-| Persistent resume bitmap & partial-download recovery | Advanced seeding ratios & super-seeding |
-| Selective file download (later M6/M8) | AI-assisted discovery module |
+| Network modes | Wi-Fi only · Cellular only · Wi-Fi preferred · Wi-Fi + Cellular (+ Ethernet where available) |
+| Cellular quota | e.g., Max 2 GB/day (separate warning & hard-stop) |
+| Cellular speed cap | e.g., Max 5 Mbps |
+| Battery saver | Reduce background activity / avoid dual-radio boost |
+| Performance mode | Prioritize maximum combined throughput |
+| Schedule | Download during selected hours (e.g., overnight) |
+| Seeding | Disabled, limited (ratio/speed/time), or unlimited |
+
+**Data-cost estimator:** Before starting a torrent, estimate likely cellular consumption under the active policy based on remaining size and current network share/speed ratios. Clearly communicate that it is an *estimate* (protocol overhead, retries, peer churn, and changing speeds prevent exact prediction).
 
 ---
 
-## 8. Android Platform Constraints (`targetSdk = 37`)
+## 6. BitTorrent Engine Capabilities & Scope
 
-- **Permissions:**
-  - `INTERNET` and `ACCESS_NETWORK_STATE` (normal)
-  - `CHANGE_NETWORK_STATE` (normal — required for `ConnectivityManager.requestNetwork` to bring up cellular alongside Wi-Fi)
-  - `POST_NOTIFICATIONS` (runtime on Android 13+)
-  - Foreground service permission matching chosen type (e.g., `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_DATA_SYNC` or User-Initiated Data Transfer job requirements)
-- **Background Execution Limits:**
-  - On Android 15+ (API 35+), `dataSync` foreground services are subject to strict runtime time limits (6 hours per 24-hour window) and receive `onTimeout` callbacks—failing to stop cleanly triggers an ANR/crash.
-  - Architecture must treat pause/checkpoint as a first-class operation invoked from `onTimeout`, and evaluate Android's **User-Initiated Data Transfer jobs** (`JobInfo.Builder.setUserInitiated(true)`) for long-running transfers in M8.
-- **Storage & Scoped Storage:**
-  - Random-access writes from Rust directly to SAF (`content://`) URIs are complex and slow.
-  - During active downloads, write to **app-specific external storage** (`getExternalFilesDir`), then optionally copy/export to user-chosen shared locations (`MediaStore` / SAF) after completion.
-- **Thermal & Battery Considerations:**
-  - Running Wi-Fi and LTE/5G radios simultaneously increases power draw and device heat. Keep telemetry hooks open so later milestones can throttle cellular usage under battery-saver or thermal pressure.
-- **Policy & Distribution Hygiene:**
-  - If optional AI discovery is added later, restrict it to clearly authorized/public catalogs (e.g., open-source ISOs, public-domain datasets, academic torrents).
+Built modularly inside `bytorrent-core/src/torrent/`:
 
----
+| Capability | Priority | Target Stage |
+|---|---|---|
+| `.torrent` parsing (v1, single & multi-file) | Essential | M5 |
+| HTTP/HTTPS tracker communication | Essential | M5 |
+| Peer handshake & core messaging | Essential | M5 |
+| Piece downloading & SHA-1 verification | Essential | M5–M6 |
+| Random-access file storage, pause/resume & recovery | Essential | M6 & M9 |
+| File selection (selective downloads) | Essential | M6 / M10 |
+| Streaming / play while downloading (priority scheduler + loopback HTTP Range server) | High | M6 (engine) · M10 (player UI) |
+| Magnet links & metadata exchange (BEP-9) | Essential | M8 |
+| UDP trackers (BEP-15) | High | M8 |
+| DHT (BEP-5) & Peer Exchange / PEX (BEP-11) | High | M8 |
+| Uploading and seeding controls | High | M8 |
+| uTP transport (BEP-29) | Later | Post-M8 / Future |
+| BitTorrent v2 (SHA-256 / hybrid) | Later | Post-M8 / Future |
+| Protocol encryption (MSE / PE) | Later | Post-M8 / Future |
 
-## 9. Persistence & Recovery Strategy
+*(Key standards: BitTorrent v1, BEP-5 DHT, BEP-9 Metadata Exchange, BEP-11 PEX, BEP-15 UDP Trackers, Magnet URI.)*
 
-Split ownership cleanly to avoid duplicated sources of truth:
+### 6.1 Streaming / Play While Downloading
 
-- **Engine-owned state (Rust, stored per torrent in app-private storage):**
-  - Parsed torrent metadata snapshot (or copy of `.torrent` file)
-  - Piece completion / verified bitmap
-  - Cumulative per-network byte counters (for resume continuity and quota accuracy)
-  - Atomic write-then-rename checkpoint updates so process death never corrupts resume data
-- **App-owned state (Java, local DB / `SharedPreferences`):**
-  - User network preferences, speed limits, and quota rules
-  - Queue order, UI display metadata, and completed/exported file history
+Designed as a scheduling mode + loopback stream—no separate download engine required:
 
-On restart after a crash or OS kill, the engine loads its checkpoint, reconciles missing/truncated files (re-hashing suspect pieces if needed), and resumes from the last verified state.
-
----
-
-## 10. Testing Strategy
-
-1. **Desktop unit tests (`bytorrent-core`):** Bencode edge cases, torrent parsing, piece-to-file offset mapping (especially multi-file boundaries), SHA-1 verification, bitfield math, and quota accounting.
-2. **Desktop simulated dual-link harness (`bytorrent-cli`):** Implement two mock transports with configurable bandwidth caps, RTT, jitter, stalls, and sudden disconnects. Validate M7 adaptive scheduling, block stealing, failover, and hard cellular quota stops deterministically *before* running on a phone.
-3. **On-device Android integration tests (M1–M3, M8):** Verify simultaneous Wi-Fi + cellular acquisition, per-network DNS on real carriers (including IPv6/NAT64), mid-transfer network loss recovery, `onTimeout` checkpointing, and R8 release-build JNI calls.
+- **Priority-aware piece scheduler (built in M6):**
+  - Supports **urgent**, **sequential window**, **normal (rarest-first)**, and **skip** piece priorities.
+  - When streaming a file, prioritizes:
+    1. **Head (~2–5%)** of the file (container headers),
+    2. **Tail (~1–2%)** of the file (many MP4 files store the `moov` index atom at the end),
+    3. **Sliding playback window** ahead of the active seek position (re-prioritized immediately on seek),
+    4. Normal rarest-first for spare bandwidth.
+- **Local HTTP Range server (Tokio, `127.0.0.1`):**
+  - Serves the active file with HTTP `206 Partial Content` / `Accept-Ranges: bytes` so seeking works natively.
+  - Verified bytes on disk are served immediately; missing bytes register as **urgent** with the scheduler and wait asynchronously until SHA-1 verified.
+- **Multi-network boost (M7+):** Urgent playback/seek pieces can pull from Wi-Fi + Cellular simultaneously to reduce buffering—subject to user cellular quota/warning policies.
+- **Player integration (M10):** Android **Media3 / ExoPlayer** consumes the loopback URL (with optional handoff to external players like VLC).
+- **Honest limitations:** Playback smoothness depends on swarm speed exceeding video bitrate; non-playable archives (`.zip`/`.rar`) cannot stream directly; video decode + dual radios increase battery and thermal load.
 
 ---
 
-## 11. Milestone Mapping (M0–M8)
+## 7. Android Application Architecture (5 Core Sections)
 
-| Milestone | Goal | Status | Key Deliverable / Exit Criteria |
+1. **Dashboard** — Active downloads, total measured download/upload speed, ETA, network utilization summary, available storage, queue control.
+2. **Download Details** — Overall progress, downloaded/remaining size, per-file progress & selection, connected peers, piece availability, speeds, tracker status, per-network share.
+3. **Network Monitor** *(signature screen)* — Real-time, **engine-measured** status per interface (Wi-Fi, Cellular, Ethernet): status, speed, active peer connections, data transferred, combined throughput, and scheduler state/policy decisions.
+4. **Library** — Completed, incomplete, and seeding torrents; search, filtering, and file export/management.
+5. **Settings** — Network preferences, data limits, speed caps, download directories, battery/thermal policies, privacy controls, and advanced torrent tuning.
+
+### Android Platform Constraints (`targetSdk = 37`)
+- **Permissions:** `INTERNET`, `ACCESS_NETWORK_STATE`, `CHANGE_NETWORK_STATE` (verified M1), plus `POST_NOTIFICATIONS` (Android 13+) and foreground-service permissions in M9.
+- **Background execution:** Android 15+ enforces strict runtime caps on `dataSync` foreground services (6 h / 24 h window with `onTimeout`). Checkpoint/pause cleanly on `onTimeout`, and evaluate User-Initiated Data Transfer jobs (`JobInfo.Builder.setUserInitiated(true)`) alongside Foreground Service in M9.
+- **Storage:** Write active random-access torrent files in app-specific external storage (`getExternalFilesDir`); export completed files via `MediaStore` / SAF when requested.
+- **JNI boundary:** Coarse-grained commands & batched snapshots only; never block the UI thread or fire per-block JNI callbacks. Preserve native entry points & callbacks in `app/src/main/keepRules/rules.keep`.
+
+---
+
+## 8. Production Reliability, Security & Observability
+
+### Reliability & Persistence
+Must recover cleanly from process termination, phone restarts, disconnects, network switching, engine crashes, low storage, and interrupted writes:
+- **Engine-owned state (Rust):** Metadata snapshot, verified piece bitmap, cumulative per-network byte counters, atomic write-then-rename resume files, disk-space pre-checks, and corruption detection/re-hashing.
+- **App-owned state (Java / Room SQLite):** Queue order, user policies/quotas, UI history, versioned schema migrations, and export references.
+
+### Security (Untrusted Attack Surface)
+A torrent client parses bytes from anonymous internet peers—treat the entire engine as an exposed attack surface:
+- Strict bounds checking on untrusted bencode, `.torrent` metadata, piece counts, and file sizes (prevent OOM/DoS bombs).
+- **Path traversal protection** on every file path in multi-file torrents (reject `..`, absolute paths, invalid/symlink escapes).
+- Safe bounds/state validation on all peer wire messages; drop misbehaving peers immediately.
+- Strict input validation across JNI boundaries; avoid panicking across FFI (`extern "system"`).
+- **Loopback streaming server safety:** Bind strictly to `127.0.0.1` (never `0.0.0.0`) on an ephemeral port and require a random unguessable URL token so other apps/devices cannot read active downloads.
+- No sensitive logging in release builds; safe handling/exporting of downloaded files.
+
+### Performance Targets
+- Tune memory pools, bounded peer-connection caps, Tokio task counts, batched disk I/O, Room query batching, socket buffer sizes, and battery/radio wake discipline.
+
+### Testing, Observability & Release Readiness
+- **Automated Rust tests:** Unit tests (bencode, paths, bitmaps, SHA-1, quotas) + simulated peers + mock multi-link harness (latency, jitter, loss, stalls, sudden disconnects, NAT64 scenarios).
+- **Device compatibility matrix:** Android versions, OEMs, Wi-Fi/Cellular/Ethernet combinations, IPv4/IPv6/NAT64, poor connectivity, large multi-GB downloads, concurrent torrents, low-memory devices.
+- **Observability (privacy-respecting, opt-in):** Download success rate, average throughput, failover recovery time, crash frequency, memory/battery usage, storage error rates.
+- **Distribution:** Signed release builds, Play compliance & privacy policy, clear permission disclosures, beta rollout, database migrations, update/rollback plan, and a clear policy against copyright infringement (authorized distribution only).
+
+---
+
+## 9. Development Roadmap (M0–M12)
+
+> Notice: **Multi-network aggregation is NOT implemented before a working single-network torrent engine.** We already proved concurrent interfaces and separate TCP egress in M1–M2 and Rust↔JNI in M3; now we build a reliable Tokio torrent core before aggregating across paths.
+
+| Stage | Main Objective | Status | Notes / Exit Criteria |
 |---|---|---|---|
-| **M0** | Finalize architecture & project structure | ✅ Done (`30a9c9c`) | Approved `docs/architecture.md`, repo layout, folder READMEs, v1 MVP boundary, and JNI/transport contract. |
-| **M1** | Android network discovery | ✅ Done (`3525e03`) | Java `NetworkMonitor` discovers Wi-Fi & cellular concurrently with distinct handles, validated/metered flags, and speed estimates. Verified on device ([testing-results.md](testing-results.md)). |
-| **M2** | Simultaneous Wi-Fi + cellular TCP connections | ✅ Done (`0819040`) | `TcpProbe` confirmed simultaneous dual-egress public IPs and live IPv6 NAT64 DNS on cellular ([testing-results.md](testing-results.md)). |
-| **M3** | Rust integration through JNI | ✅ Done | `bytorrent-android` `cdylib` built with `cargo-ndk` (`arm64-v8a`, NDK `30.0.16248370`), loaded via `NativeEngine`, passes live `NetworkHandle` values across JNI; R8 keep rule added. |
-| **M4** | Basic Rust networking engine | ⏭ Next | Platform-agnostic transport trait + async/threaded I/O runtime running on desktop (`bytorrent-cli`) and Android using NDK `android_setsocknetwork` (incl. NAT64 IPv4-literal check). |
-| **M5** | BitTorrent protocol implementation | Pending | Complete v1 MVP (Section 7): downloads and verifies a real single- and multi-file torrent end-to-end with resume support. |
-| **M6** | Multiple torrent downloads | Pending | Concurrent session management, queuing, per-torrent limits, shared disk/connection budgets, and selective file groundwork. |
-| **M7** | Adaptive multi-network scheduling | Pending | Block-level shared state, BDP-aware pipelining, endgame/block stealing, failover, and hard cellular quota enforcement verified on simulator + device. |
-| **M8** | Complete Android application | Pending | Polished Java/Material UI, background service with `onTimeout` / transfer-job handling, persistent settings & quotas, storage export, and optional post-MVP extensions. |
+| **M0–M2** | Architecture, Android setup, network discovery & TCP validation | ✅ Done | Commits `30a9c9c`, `3525e03`, `0819040`. Dual public IPs + live IPv6 NAT64 verified on device ([testing-results.md](testing-results.md)). |
+| **M3** | Rust integration & JNI bridge | ✅ Done | Commit `671298f`. `bytorrent-android` `cdylib` (`cargo-ndk`, NDK `30.0.16248370`) passes live `NetworkHandle` IDs across JNI; R8 keep rule added. |
+| **M4** | Tokio transport, NDK network-bound sockets & peer connection management | ⏭ Next | Add `bytorrent-core` (Tokio) + `bytorrent-cli`; implement `android_setsocknetwork` + `android_getaddrinfofornetwork` (incl. **NAT64 raw IPv4-literal test**); replace Java `TcpProbe` with Rust dual-network probe. |
+| **M5** | Core BitTorrent protocol implementation | Pending | Bencode, `.torrent` v1 metadata, HTTP trackers, peer handshake/wire state machine, message framing & fuzz/unit tests. |
+| **M6** | Piece scheduling, verification, storage & streaming foundation | Pending | Shared 16 KiB block state, priority-aware scheduler (rarest-first + **head/tail/sliding-window streaming** with seek preemption), random-access storage with path-traversal protection, SHA-1 verification, resume checkpoints, selective files, and `127.0.0.1` HTTP Range server (`206 Partial Content` + token). |
+| **M7** | Multi-network bandwidth aggregation | Pending | Adaptive Tokio multi-network scheduler, dynamic pipelining, stall/endgame stealing, failover recovery, hard cellular quotas & speed caps (simulator + device). |
+| **M8** | DHT, PEX, magnet metadata & advanced protocol support | Pending | BEP-9 magnets, BEP-15 UDP trackers, BEP-5 DHT, BEP-11 PEX, upload/seeding controls (uTP / v2 / MSE later). |
+| **M9** | Background downloads, persistence & recovery | Pending | Foreground Service (`onTimeout` checkpointing) / transfer jobs, Room SQLite migrations, process-kill/reboot/low-storage recovery, file export. |
+| **M10** | Full UI, monitoring & user policies | Pending | 5-section Material 3 UI (Dashboard, Details, Network Monitor, Library, Settings), policies, schedules, and data-cost estimator. |
+| **M11** | Performance, security & compatibility testing | Pending | Memory/battery/disk profiling, untrusted-input & path-safety audits, multi-OEM/carrier/NAT64 matrix, R8 release-build JNI testing. |
+| **M12** | Beta testing & public release | Pending | Signed builds, crash reporting, opt-in diagnostics, privacy policy, Play compliance, beta rollout & update/rollback plan. |
 
 ---
 
-## 12. Remaining Open Decisions (Lock Before M4)
+## 10. Post-Release / Future Expansion
 
-- [ ] **Rust concurrency model:** Async runtime (e.g., `tokio` with custom socket binding) vs. event loop / dedicated worker threads (`mio` or blocking threads).
-- [x] **Initial Cargo-to-Android build toolchain (M3):** `cargo-ndk 4.1.2` + NDK `30.0.16248370` targeting `arm64-v8a` (can add `x86_64` / Gradle automation later).
-- [ ] **Per-network DNS & NAT64 strategy:** Call NDK `android_getaddrinfofornetwork` directly in Rust (including verifying IPv4-literal NAT64 synthesis) vs. Java `Network.getAllByName()` across JNI.
-- [ ] **Background execution primitive for M8:** Foreground service (`dataSync` with `onTimeout` checkpointing) vs. User-Initiated Data Transfer jobs (or hybrid).
-- [ ] **App-side metadata store:** SQLite directly, Room (usable from Java via annotation processor), or lightweight JSON/SharedPreferences for early milestones.
+Kept strictly decoupled—**the core torrent engine must never depend on ByTorrent cloud servers**:
+- Desktop companion app (reusing `bytorrent-core`)
+- Remote management & browser web dashboard
+- RSS feed automation & advanced schedules
+- LAN transfer of completed files
+- Plugin system & public integration API
+- Optional cloud configuration sync

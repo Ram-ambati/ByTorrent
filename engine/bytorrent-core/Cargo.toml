@@ -1,0 +1,9 @@
+[package]
+name = "bytorrent-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Tokio async runtime for scalable peer connections, trackers, timers, and streaming.
+# Zero Android dependencies here — this crate must stay portable (Android, Windows, Linux).
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }

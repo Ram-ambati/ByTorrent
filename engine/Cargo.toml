@@ -6,5 +6,7 @@ resolver = "2"
 
 # List of crates inside this workspace.
 members = [
+    "bytorrent-core",
     "bytorrent-android",
+    "bytorrent-cli",
 ]

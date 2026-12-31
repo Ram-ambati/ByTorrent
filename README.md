@@ -1,0 +1,220 @@
+<div align="center">
+
+# ByTorrent
+
+**Adaptive, cross-platform, multi-network BitTorrent engine powered by Rust + Tokio.**
+
+*Intelligent scheduling across Wi-Fi, Cellular, and Ethernet — built Android-first, Windows-second, with zero core rewrites.*
+
+<p>
+  <img src="https://img.shields.io/badge/status-M0--M3%20Verified%20%7C%20M4%20Next-00C853?style=for-the-badge" alt="Status: M0-M3 Verified, M4 Next" />
+  <img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=for-the-badge" alt="License: AGPL-3.0" />
+  <a href="https://github.com/Ram-ambati/ByTorrent/commits/main">
+    <img src="https://img.shields.io/github/last-commit/Ram-ambati/ByTorrent?style=for-the-badge&color=5E35B1" alt="Last Commit" />
+  </a>
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/Rust-1.101+-DEA584?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
+  <img src="https://img.shields.io/badge/Tokio-1.55-000000?style=flat-square&logo=rust&logoColor=white" alt="Tokio" />
+  <img src="https://img.shields.io/badge/Android-API%2029%E2%80%9337-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android API 29-37" />
+  <img src="https://img.shields.io/badge/Java-11-ED8B00?style=flat-square&logo=openjdk&logoColor=white" alt="Java 11" />
+  <img src="https://img.shields.io/badge/NDK-30.0-4285F4?style=flat-square&logo=android&logoColor=white" alt="Android NDK" />
+  <img src="https://img.shields.io/badge/Bridge-JNI-6A1B9A?style=flat-square" alt="JNI Bridge" />
+  <img src="https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20(planned)-0078D4?style=flat-square" alt="Platforms" />
+</p>
+
+[Architecture](docs/architecture.md) · [Test Results](docs/testing-results.md) · [Rust Engine](engine/README.md) · [Roadmap](#roadmap-m0m12) · [Quick Start](#quick-start)
+
+</div>
+
+---
+
+## Why ByTorrent?
+
+Most downloaders treat the device's default network as the only pipe. ByTorrent treats **every available network path**—Wi-Fi, Cellular, and Ethernet—as a first-class transport managed by a single, custom **Rust + Tokio** BitTorrent engine.
+
+| Pillar | What It Means |
+|---|---|
+| **True Multi-Network Downloading** | Maintains independent peer connections bound to Wi-Fi, Cellular, and Ethernet simultaneously, coordinated by one shared 16 KiB block scheduler. |
+| **Platform-Independent Core** | Zero Android or Windows code inside `bytorrent-core`. Only thin OS socket-binding adapters change per platform (**Android first, Windows second**). |
+| **Reliability First** | Built to survive mid-transfer disconnects, network switching, IPv6-only NAT64 carriers, process kills, reboots, and low-storage conditions. |
+| **Radical Transparency** | Real, engine-measured throughput, active peer counts, per-network data usage, and clear scheduler/policy visibility—never passing off OS estimates as measured speed. |
+| **Play While Downloading** | Priority-aware scheduler (head + tail `moov` atom + sliding seek window) paired with a tokenized `127.0.0.1` HTTP Range server (`206 Partial Content`) planned at M6. |
+
+> **Engineering reality check:** Ordinary TCP connections cannot be split across radios. Aggregation comes from distributing multiple concurrent peer connections across distinct interfaces. Actual throughput gains depend on swarm peer availability, carrier policies, OEM behavior, and radio hardware—so graceful single-network fallback is a core feature.
+
+---
+
+## Verified On-Device Proof (M0–M3)
+
+Real results captured on a physical Android device before writing a single line of torrent protocol code (full log in [docs/testing-results.md](docs/testing-results.md)):
+
+| Interface | Network Handle | Validated | Metered | Public IP (Simultaneous) | RTT | DNS Resolved | Type |
+|---|---|---:|---:|---|---:|---|---|
+| **Wi-Fi** | `2709235093517` | `true` | `false` | `49.204.25.120` | `383 ms` | `172.67.74.152` | IPv4 |
+| **Cellular** | `2704940126221` | `true` | `true` | `152.57.167.77` | `503 ms` | `64:ff9b::681a:dcd` | **IPv6 NAT64** |
+
+- **M1:** Concurrent Wi-Fi + Cellular radios stay active and validated with distinct 64-bit `NetworkHandle` IDs.
+- **M2:** Simultaneous raw TCP sockets exit through **two different public IP addresses** and caught a live **IPv6-only NAT64 cellular carrier** (`64:ff9b::/96`)—proving per-network DNS is mandatory and flagging raw IPv4 peer synthesis for M4.
+- **M3:** `libbytorrent_android.so` (`cargo-ndk`, NDK `30.0.16248370`, `arm64-v8a`) loads cleanly in Java and passes both live `NetworkHandle` values across JNI.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TD
+    subgraph App["Android App (Java 11 · XML + Material 3)"]
+        UI["Dashboard · Details · Network Monitor · Library · Settings"]
+        SVC["Foreground Service & Job Scheduler"]
+        NET["NetworkMonitor (ConnectivityManager)"]
+        DB["Room (SQLite) & File Export"]
+    end
+
+    subgraph Bridge["Platform Adapter (bytorrent-android)"]
+        JNI["JNI Entry Points & Batched Snapshots"]
+        NDK["NDK multinetwork.h (android_setsocknetwork + DNS / NAT64)"]
+    end
+
+    subgraph Core["bytorrent-core (Rust + Tokio · 100% Portable)"]
+        TORRENT["torrent/: metadata · trackers · discovery · peers · protocol · pieces · scheduler · storage · verification · upload · resume"]
+        NETWORK["network/: transport trait · adaptive scheduler · monitoring · policies & quotas"]
+    end
+
+    subgraph Paths["Network Paths"]
+        WIFI["Wi-Fi"]
+        CELL["Cellular"]
+        ETH["Ethernet"]
+    end
+
+    UI <--> SVC
+    UI <--> DB
+    NET -->|"NetworkHandle + flags"| SVC
+    SVC <--> JNI
+    JNI <--> TORRENT
+    JNI <--> NETWORK
+    TORRENT <--> NETWORK
+    NETWORK <--> NDK
+    NDK --> WIFI
+    NDK --> CELL
+    NDK --> ETH
+```
+
+**Planned Cross-Platform Adapters:**
+- `bytorrent-android` — Android NDK (`android_setsocknetwork` / `android_getaddrinfofornetwork`) *(first implementation)*
+- `bytorrent-windows` — Windows interface binding *(second implementation, planned)*
+- `bytorrent-linux` — Linux socket binding *(future)*
+- `bytorrent-cli` — Desktop runner & simulated multi-link harness *(active now for rapid testing)*
+
+---
+
+## Key Capabilities
+
+| Area | Highlights |
+|---|---|
+| **Multi-Network Engine** | Wi-Fi + Cellular + Ethernet, dynamic per-path request pipelining, congestion backoff, automatic failover & recovery, hard cellular quotas & speed caps enforced below the scheduler. |
+| **BitTorrent Engine** | Custom from-scratch v1 core (`.torrent`, HTTP/UDP trackers, wire protocol, SHA-1 verification, resume checkpoints), followed by magnets (BEP-9), DHT (BEP-5), PEX (BEP-11), seeding controls, and later uTP / v2 / MSE. |
+| **Streaming (M6 / M10)** | Priority-aware scheduler (head + tail `moov` atom + sliding seek window) + tokenized `127.0.0.1` HTTP Range server (`206 Partial Content`) feeding Media3 / ExoPlayer. |
+| **User Intelligence & Policies** | Wi-Fi only / Cellular only / Preferred / Combined modes, daily quotas, speed caps, battery/thermal throttling, overnight schedules, and a pre-download **data-cost estimator** *(with honest overhead caveats)*. |
+| **5-Section Android UI** | Dashboard · Download Details · **Network Monitor** (signature screen) · Library · Settings. |
+| **Security & Reliability** | Untrusted bencode/metadata bounds checks, path-traversal protection, peer message validation, no FFI panics, atomic write-then-rename resume files, loopback-only token-gated streaming. |
+
+---
+
+## Repository Structure
+
+```text
+ByTorrent/
+├── app/                              # Android app (Java 11, XML + Material 3, Gradle)
+│   └── src/main/
+│       ├── java/com/example/bytorrent/
+│       │   ├── ui/                   # Activities, fragments & screens
+│       │   ├── service/              # Foreground service & lifecycle recovery
+│       │   ├── network/              # ConnectivityManager discovery & M2 TCP probe
+│       │   ├── storage/              # Room DB (SQLite), preferences & export
+│       │   └── engine/               # NativeEngine JNI wrapper
+│       ├── keepRules/rules.keep      # R8 keep rules for JNI signatures
+│       └── res/                      # XML layouts, themes & strings
+├── engine/                           # Rust Cargo workspace (Tokio)
+│   ├── Cargo.toml
+│   ├── bytorrent-core/               # Portable core engine (zero Android deps)
+│   │   └── src/
+│   │       ├── torrent/              # 11 modular protocol/storage/streaming subsystems
+│   │       └── network/              # transport, scheduler, monitoring, policies
+│   ├── bytorrent-android/            # JNI cdylib + src/android/ NDK adapter
+│   └── bytorrent-cli/                # Desktop runner & multi-link simulator
+└── docs/
+    ├── architecture.md               # Living system architecture (M0–M12)
+    └── testing-results.md            # Verified on-device & simulator test log
+```
+
+---
+
+## Roadmap (M0–M12)
+
+| Stage | Objective | Status |
+|---|---|---|
+| **M0** | Architecture, repo structure & modular layout | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`30a9c9c`) |
+| **M1** | Android concurrent Wi-Fi + Cellular discovery | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`3525e03`) |
+| **M2** | Simultaneous bound TCP probes & live IPv6 NAT64 discovery | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`0819040`) |
+| **M3** | Rust workspace, `cargo-ndk` build & Java ↔ JNI bridge | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`671298f`) |
+| **M4** | Tokio transport, NDK network-bound sockets & NAT64 IPv4-literal validation | ![Next](https://img.shields.io/badge/Next-FFB300?style=flat-square) |
+| **M5** | Core BitTorrent v1 protocol (bencode, `.torrent`, HTTP trackers, peer wire) | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
+| **M6** | Piece scheduler, SHA-1 verification, storage, resume & **streaming foundation** | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
+| **M7** | Adaptive multi-network bandwidth aggregation, failover & hard quotas | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
+| **M8** | Magnets (BEP-9), UDP trackers (BEP-15), DHT (BEP-5), PEX (BEP-11) & seeding | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
+| **M9** | Background service (`onTimeout` / transfer jobs), Room SQLite & crash recovery | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
+| **M10** | Full 5-section Material 3 UI, policies, Media3 player & data-cost estimator | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
+| **M11** | Performance, security & multi-OEM/carrier/NAT64 compatibility matrix | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
+| **M12** | Signed release builds, opt-in crash diagnostics, beta & public release | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
+
+*Post-release vision (strictly decoupled from any ByTorrent cloud service): Windows companion app, remote/web dashboard, RSS automation, LAN transfer, plugin API, and optional config sync.*
+
+---
+
+## Quick Start
+
+### Prerequisites
+- **Android Studio** with SDK `37` and **NDK (Side by side)** (tested with `30.0.16248370`)
+- **Rust & Cargo** (`rustc 1.101+`)
+- Android Rust target & build helper:
+  ```powershell
+  rustup target add aarch64-linux-android
+  cargo install cargo-ndk
+  ```
+
+### Run the Desktop Rust CLI (`bytorrent-cli`)
+```powershell
+cd engine
+cargo run -p bytorrent-cli
+```
+
+### Cross-Compile the Android Native Library (`arm64-v8a`)
+```powershell
+cd engine
+$env:ANDROID_NDK_HOME = "$env:LOCALAPPDATA\Android\Sdk\ndk\30.0.16248370"
+cargo ndk -t arm64-v8a -o ..\app\src\main\jniLibs build --release
+```
+
+Then open the project root in Android Studio and run `:app` on a physical Android device with both Wi-Fi and mobile data enabled.
+
+*(Compiled artifacts `/engine/target/`, `/app/src/main/jniLibs/`, and local screenshots `/temp/` are excluded in `.gitignore`.)*
+
+---
+
+## Documentation
+
+- [docs/architecture.md](docs/architecture.md) — Full system architecture, modular engine layout, security posture, and M0–M12 roadmap
+- [docs/testing-results.md](docs/testing-results.md) — Real-device M1/M2/M3 test measurements, NAT64 findings, and carry-forward edge cases
+- [engine/README.md](engine/README.md) — Rust Cargo workspace guide
+
+---
+
+## Legal & Responsible Use
+
+BitTorrent is a general-purpose, legitimate file distribution protocol. **ByTorrent is designed strictly for authorized downloads** (such as open-source software, Linux distributions, public-domain media, and academic datasets) and does not host, index, or facilitate copyrighted or unlawful content.
+
+## License
+
+Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE) for full terms.

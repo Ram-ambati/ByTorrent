@@ -1,18 +1,17 @@
 # `bytorrent-cli` Folder
 
 ## What goes here
-A small **desktop command-line app** in Rust that runs `bytorrent-core` directly on your computer (no phone or emulator needed!).
+A **desktop command-line runner** in Rust using `bytorrent-core` and **Tokio** (no phone or emulator needed).
 
 Use it to:
-- Test reading a `.torrent` file and downloading it on your PC
-- Print clear logs showing peer messages, pieces, speeds, and errors
-- Build a **fake two-network simulator** (two virtual links with different speeds, delays, and disconnects) so you can safely test adaptive scheduling and cellular data limits
+- Run fast networking and BitTorrent tests on your PC
+- Inspect live protocol logs, piece verification, and speeds
+- Simulate multiple network paths (Wi-Fi, Cellular, Ethernet) with configurable throughput, latency, jitter, packet loss, stalls, and sudden disconnects before testing on Android hardware
 
 ## What does NOT go here
-- Android UI or JNI code
-- Production engine logic (if you write something useful for the engine, move it to `bytorrent-core/`)
+- Android UI, JNI, or NDK code
+- Reusable engine logic (put that in `bytorrent-core/`)
 
-## When you'll use it
-- **M4:** Test basic Rust networking on your computer first
-- **M5:** Download and verify your first real torrent from the terminal
-- **M7:** Test multi-network scheduling and failover reliably before testing on a phone
+## Milestones
+- **M4 (Next):** Desktop Tokio transport check
+- **M5–M8:** Protocol tests, streaming Range server test, simulated multi-network aggregation & failover

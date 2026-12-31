@@ -1,16 +1,17 @@
 # `engine` Folder (Rust Workspace)
 
 ## What goes here
-This top-level folder holds **all Rust code** for ByTorrent, organized as a **Cargo workspace** (a group of related Rust projects that share settings and dependencies).
+All Rust code for ByTorrent, organized as a **Cargo workspace** running on **Tokio** (async runtime):
 
-It contains three sub-folders:
-- **`bytorrent-core/`** — The actual torrent engine brain (works on both desktop and Android)
-- **`bytorrent-android/`** — The thin translator that connects `bytorrent-core` to Android Java via JNI
-- **`bytorrent-cli/`** — A simple command-line tool to run and test the engine on your computer before putting it on a phone
+- **`bytorrent-core/`** — Platform-agnostic torrent & multi-network engine (zero Android dependencies; portable to Android, Windows, Linux)
+- **`bytorrent-android/`** — Thin JNI `cdylib` adapter + Android NDK multinetwork binding (`android_setsocknetwork`, per-network DNS, NAT64)
+- **`bytorrent-cli/`** — Desktop CLI runner and simulated multi-link test harness
 
 ## Why keep Rust separate from `app/`?
-You can build and test the hard networking and BitTorrent logic much faster on your computer than by reinstalling an Android app every time.
+- You can compile, unit-test, and simulate multi-network behavior on your PC in seconds.
+- `bytorrent-core` stays reusable for future desktop/remote companions.
 
-## When you'll use it
-- **M3:** Create the workspace root (`Cargo.toml`) and first `bytorrent-android` test library
-- **M4–M7:** Most of your engine learning and building happens inside here
+## Milestones
+- **M3 (Done):** Workspace root & first `bytorrent-android` JNI bridge
+- **M4 (Next):** Tokio transport, NDK network-bound sockets & NAT64 validation
+- **M5–M8:** Protocol, scheduling/storage/streaming, multi-network aggregation, DHT/PEX/magnets
