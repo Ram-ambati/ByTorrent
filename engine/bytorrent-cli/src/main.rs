@@ -16,8 +16,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bytorrent_core::network::policies::rules::NetworkPolicy;
+use bytorrent_core::network::scheduler::adaptive::AdaptiveScheduler;
 use bytorrent_core::network::transport::{
-    probe_public_ip, BoxFuture, DefaultTransport, NetworkId, NetworkTransport,
+    probe_public_ip, BoxFuture, DefaultTransport, NetworkId, NetworkKind, NetworkTransport,
 };
 use bytorrent_core::torrent::metadata::metainfo::TorrentMetadata;
 use bytorrent_core::torrent::pieces::tracker::Bitfield;
@@ -119,6 +121,35 @@ async fn main() {
             std::process::exit(1);
         });
         fetch_sample(path, tracker, piece_limit, Path::new(out_dir)).await;
+        return;
+    }
+
+    if args.first().map(String::as_str) == Some("fetch-multi") {
+        let (Some(path), Some(tracker), Some(pieces_s), Some(out_dir)) =
+            (args.get(1), args.get(2), args.get(3), args.get(4))
+        else {
+            eprintln!("Usage: bytorrent-cli fetch-multi <file.torrent> <http-tracker> <piece-count> <out-dir> <ip1> <ip2> [...]");
+            std::process::exit(1);
+        };
+        let piece_limit: usize = pieces_s.parse().unwrap_or_else(|e| {
+            eprintln!("Invalid piece-count '{pieces_s}': {e}");
+            std::process::exit(1);
+        });
+        let local_ips: Vec<IpAddr> = args
+            .iter()
+            .skip(5)
+            .map(|raw| {
+                raw.parse::<IpAddr>().unwrap_or_else(|err| {
+                    eprintln!("Invalid IP argument '{raw}': {err}");
+                    std::process::exit(1);
+                })
+            })
+            .collect();
+        if local_ips.is_empty() {
+            eprintln!("Provide at least one local interface IP address.");
+            std::process::exit(1);
+        }
+        fetch_multi(path, tracker, piece_limit, Path::new(out_dir), local_ips).await;
         return;
     }
 
@@ -576,4 +607,326 @@ async fn fetch_sample(path: &str, tracker_url: &str, piece_limit: usize, out_dir
         println!("\n=== Verified File #0: {} ===", meta.files[0].path.join("/"));
         println!("{}", String::from_utf8_lossy(&content));
     }
+}
+
+struct MultiState {
+    pieces: PieceScheduler,
+    adaptive: AdaptiveScheduler,
+    disk: DiskStorage,
+    piece_hashes: Vec<[u8; 20]>,
+    target_pieces: usize,
+    verified_pieces: usize,
+    /// Tracks how many blocks each network contributed to each piece.
+    piece_contribs: HashMap<usize, BTreeMap<u64, usize>>,
+}
+
+/// M7 Grand Finale: downloads `piece_limit` real SHA-1 verified pieces cooperatively
+/// across MULTIPLE real network interfaces simultaneously using `AdaptiveScheduler`.
+async fn fetch_multi(
+    path: &str,
+    tracker_url: &str,
+    piece_limit: usize,
+    out_dir: &Path,
+    local_ips: Vec<IpAddr>,
+) {
+    let raw = std::fs::read(path).expect("failed to read .torrent");
+    let meta = Arc::new(TorrentMetadata::from_bytes(&raw).expect("failed to parse .torrent"));
+    let target_pieces = piece_limit.min(meta.piece_count());
+    let peer_id = *b"-BT0001-000000000007";
+
+    println!("\n=== M7 Live Multi-Network Aggregation ===");
+    println!("  Torrent       : {} ({})", meta.name, meta.info_hash);
+    println!("  Target pieces : {} (~{:.2} MB)", target_pieces, (target_pieces as u64 * meta.piece_length) as f64 / (1024.0 * 1024.0));
+    println!("  Networks      : {:?}", local_ips);
+
+    let mut bindings = HashMap::new();
+    let mut net_defs = Vec::new();
+    let mut adaptive = AdaptiveScheduler::new(NetworkPolicy::default());
+    for (idx, ip) in local_ips.into_iter().enumerate() {
+        let id = NetworkId((idx + 1) as u64);
+        let kind = if idx == 0 {
+            NetworkKind::Wifi
+        } else {
+            NetworkKind::Ethernet
+        };
+        bindings.insert(id, ip);
+        adaptive.register_network(id, kind, false);
+        net_defs.push((id, ip, kind));
+    }
+
+    let mut pieces = PieceScheduler::new(meta.piece_count(), meta.piece_length, meta.total_length);
+    for idx in 0..meta.piece_count() {
+        let prio = if idx < target_pieces {
+            PiecePriority::Urgent
+        } else {
+            PiecePriority::Skip
+        };
+        pieces.set_piece_priority(idx, prio);
+    }
+
+    let disk = DiskStorage::open(out_dir, &meta).expect("failed to open DiskStorage");
+    let state = Arc::new(tokio::sync::Mutex::new(MultiState {
+        pieces,
+        adaptive,
+        disk,
+        piece_hashes: meta.piece_hashes.clone(),
+        target_pieces,
+        verified_pieces: 0,
+        piece_contribs: HashMap::new(),
+    }));
+
+    let transport: Arc<dyn NetworkTransport> = Arc::new(LocalBindTransport { bindings });
+    let start = Instant::now();
+    let mut workers = tokio::task::JoinSet::new();
+
+    for (net_id, ip, kind) in net_defs {
+        let transport = Arc::clone(&transport);
+        let state = Arc::clone(&state);
+        let meta = Arc::clone(&meta);
+        let tracker_url = tracker_url.to_string();
+
+        workers.spawn(async move {
+            let req = AnnounceRequest {
+                info_hash: meta.info_hash,
+                peer_id,
+                port: 6881,
+                uploaded: 0,
+                downloaded: 0,
+                left: meta.total_length,
+                compact: true,
+                event: Some(TrackerEvent::Started),
+            };
+            let resp = match http::announce(transport.as_ref(), net_id, &tracker_url, &req).await {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("  [net#{} {ip}] tracker ERR: {e}", net_id.0);
+                    let mut st = state.lock().await;
+                    let MultiState { adaptive, pieces, .. } = &mut *st;
+                    adaptive.on_network_lost(net_id, pieces);
+                    return;
+                }
+            };
+
+            // Connect to the first live unchoking seeder on THIS network.
+            let mut candidates = tokio::task::JoinSet::new();
+            let info_hash = meta.info_hash;
+            let piece_count = meta.piece_count();
+            for peer in resp.peers.into_iter().take(50) {
+                let t = Arc::clone(&transport);
+                candidates.spawn(async move {
+                    let mut s = timeout(Duration::from_secs(4), t.connect_tcp(net_id, peer))
+                        .await
+                        .map_err(|_| ())?
+                        .map_err(|_| ())?;
+                    let hs = Handshake::new(info_hash, peer_id);
+                    let _ = perform_handshake(&mut s, &hs).await.map_err(|_| ())?;
+                    write_message(&mut s, &PeerMessage::Interested)
+                        .await
+                        .map_err(|_| ())?;
+                    let mut bf = Bitfield::empty(piece_count);
+                    let mut unchoked = false;
+                    for _ in 0..6 {
+                        let msg = timeout(Duration::from_secs(4), read_message(&mut s))
+                            .await
+                            .map_err(|_| ())?
+                            .map_err(|_| ())?;
+                        match msg {
+                            PeerMessage::Bitfield(bits) => {
+                                bf = Bitfield::from_wire_bytes(&bits, piece_count).map_err(|_| ())?;
+                            }
+                            PeerMessage::Have { piece_index } => bf.set(piece_index as usize, true),
+                            PeerMessage::Unchoke => {
+                                unchoked = true;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if unchoked && (0..target_pieces).all(|i| bf.has(i)) {
+                        Ok::<_, ()>((peer, s, bf))
+                    } else {
+                        Err(())
+                    }
+                });
+            }
+
+            let mut chosen = None;
+            while let Some(res) = candidates.join_next().await {
+                if let Ok(Ok(found)) = res {
+                    chosen = Some(found);
+                    candidates.abort_all();
+                    break;
+                }
+            }
+
+            let Some((peer_addr, mut stream, peer_bf)) = chosen else {
+                eprintln!("  [net#{} {ip}] no unchoking seeder found", net_id.0);
+                let mut st = state.lock().await;
+                let MultiState { adaptive, pieces, .. } = &mut *st;
+                adaptive.on_network_lost(net_id, pieces);
+                return;
+            };
+
+            println!("  [net#{} {kind:?} {ip}] connected to {peer_addr}", net_id.0);
+            {
+                let mut st = state.lock().await;
+                if let Some(m) = st.adaptive.metrics.get_mut(net_id) {
+                    m.active_peers = 1;
+                }
+                st.pieces.add_peer_bitfield(&peer_bf);
+            }
+
+            loop {
+                // Fill BDP-adaptive pipeline for THIS network from the SHARED scheduler.
+                let mut requests_to_send = Vec::new();
+                {
+                    let mut st = state.lock().await;
+                    if st.verified_pieces >= st.target_pieces {
+                        break;
+                    }
+                    let now = Instant::now();
+                    let MultiState { adaptive, pieces, .. } = &mut *st;
+                    adaptive.reap_stalled_leases(now, Duration::from_secs(6), pieces);
+                    while let Ok(Some(block)) =
+                        adaptive.next_block_for_network(net_id, &peer_bf, pieces, now)
+                    {
+                        requests_to_send.push(block);
+                    }
+                }
+
+                for block in requests_to_send {
+                    if write_message(
+                        &mut stream,
+                        &PeerMessage::Request {
+                            index: block.piece_index as u32,
+                            begin: block.begin,
+                            length: block.length,
+                        },
+                    )
+                    .await
+                    .is_err()
+                    {
+                        let mut st = state.lock().await;
+                        let MultiState { adaptive, pieces, .. } = &mut *st;
+                        adaptive.on_network_lost(net_id, pieces);
+                        return;
+                    }
+                }
+
+                // Wait for the next message (short timeout lets us notice completion or stalls).
+                match timeout(Duration::from_secs(2), read_message(&mut stream)).await {
+                    Ok(Ok(PeerMessage::Piece { index, begin, block })) => {
+                        let piece_idx = index as usize;
+                        let mut st = state.lock().await;
+                        let now = Instant::now();
+                        *st.piece_contribs
+                            .entry(piece_idx)
+                            .or_default()
+                            .entry(net_id.0)
+                            .or_insert(0) += 1;
+
+                        let complete_piece = {
+                            let MultiState { adaptive, pieces, .. } = &mut *st;
+                            adaptive.on_block_received(net_id, piece_idx, begin, &block, pieces, now)
+                        };
+
+                        if let Ok(Some(full_piece)) = complete_piece {
+                            let expected = st.piece_hashes[piece_idx];
+                            if verify_piece(&full_piece, &expected) {
+                                st.disk.write_piece(piece_idx, &full_piece).expect("disk write failed");
+                                st.pieces.mark_piece_verified(piece_idx);
+                                st.verified_pieces += 1;
+                                let contribs = st
+                                    .piece_contribs
+                                    .get(&piece_idx)
+                                    .map(|m| {
+                                        m.iter()
+                                            .map(|(nid, cnt)| format!("net#{nid}={cnt}blk"))
+                                            .collect::<Vec<_>>()
+                                            .join(", ")
+                                    })
+                                    .unwrap_or_default();
+                                println!(
+                                    "  [SHA-1 OK] piece #{piece_idx} ({} B) [{contribs}]",
+                                    full_piece.len()
+                                );
+                            } else {
+                                st.pieces.mark_piece_failed(piece_idx);
+                                println!("  [SHA-1 FAIL] piece #{piece_idx} — retrying");
+                            }
+                        }
+                    }
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => {
+                        println!("  [net#{} {ip}] peer closed ({e}) — failing over!", net_id.0);
+                        let mut st = state.lock().await;
+                        let MultiState { adaptive, pieces, .. } = &mut *st;
+                        let released = adaptive.on_network_lost(net_id, pieces);
+                        println!("  [net#{} {ip}] released {released} in-flight blocks", net_id.0);
+                        return;
+                    }
+                    Err(_) => {
+                        let st = state.lock().await;
+                        if st.verified_pieces >= st.target_pieces {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    while workers.join_next().await.is_some() {}
+
+    let elapsed_ms = start.elapsed().as_millis().max(1);
+    let mut st = state.lock().await;
+    st.disk.flush_all().expect("disk flush failed");
+
+    let now = Instant::now();
+    let total_bytes: u64 = st
+        .adaptive
+        .metrics
+        .snapshots(now)
+        .iter()
+        .map(|s| s.total_bytes_down)
+        .sum();
+    let combined_mbps = (total_bytes as f64 * 8.0) / (elapsed_ms as f64) / 1000.0;
+
+    println!("\n=== NETWORK MONITOR (Engine-Measured) ===");
+    for row in st.adaptive.report(now) {
+        let s = row.snapshot;
+        let share = if total_bytes > 0 {
+            (s.total_bytes_down as f64 / total_bytes as f64) * 100.0
+        } else {
+            0.0
+        };
+        let rtt = s
+            .smoothed_rtt_ms
+            .map(|v| format!("{v:.0} ms"))
+            .unwrap_or_else(|| "n/a".to_string());
+        println!(
+            "  net#{} ({:?}): {} B ({:.1}%), avg_rtt={}, pipeline={}, decision={:?}",
+            s.id.0, s.kind, s.total_bytes_down, share, rtt, row.target_pipeline, row.decision
+        );
+    }
+    println!(
+        "  Combined: {}/{} pieces verified, {} bytes in {} ms ({:.2} Mbps)",
+        st.verified_pieces, st.target_pieces, total_bytes, elapsed_ms, combined_mbps
+    );
+
+    // Save atomic resume checkpoint with per-network byte counts!
+    let mut net_bytes = BTreeMap::new();
+    for s in st.adaptive.metrics.snapshots(now) {
+        net_bytes.insert(s.id.0, s.total_bytes_down);
+    }
+    let cp = ResumeCheckpoint {
+        info_hash: meta.info_hash,
+        completed: st.pieces.completed().clone(),
+        bytes_downloaded: total_bytes,
+        bytes_uploaded: 0,
+        bytes_by_network: net_bytes,
+    };
+    let resume_path = out_dir.join("session.resume");
+    cp.save_atomic(&resume_path).expect("resume save failed");
+    println!("  Resume saved: {}", resume_path.display());
 }

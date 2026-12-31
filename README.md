@@ -7,7 +7,7 @@
 *Intelligent scheduling across Wi-Fi, Cellular, and Ethernet — built Android-first, Windows-second, with zero core rewrites.*
 
 <p>
-  <img src="https://img.shields.io/badge/status-M0--M6%20Verified%20%7C%20M7%20Next-00C853?style=for-the-badge" alt="Status: M0-M6 Verified, M7 Next" />
+  <img src="https://img.shields.io/badge/status-M0--M7%20Verified%20%7C%20M8%20Next-00C853?style=for-the-badge" alt="Status: M0-M7 Verified, M8 Next" />
   <img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=for-the-badge" alt="License: AGPL-3.0" />
   <a href="https://github.com/Ram-ambati/ByTorrent/commits/main">
     <img src="https://img.shields.io/github/last-commit/Ram-ambati/ByTorrent?style=for-the-badge&color=5E35B1" alt="Last Commit" />
@@ -40,15 +40,15 @@ Most downloaders treat the device's default network as the only pipe. ByTorrent 
 | **Platform-Independent Core** | Zero Android or Windows code inside `bytorrent-core`. Only thin OS socket-binding adapters change per platform (**Android first, Windows second**). |
 | **Reliability First** | Built to survive mid-transfer disconnects, network switching, IPv6-only NAT64 carriers, process kills, reboots, and low-storage conditions. |
 | **Radical Transparency** | Real, engine-measured throughput, active peer counts, per-network data usage, and clear scheduler/policy visibility—never passing off OS estimates as measured speed. |
-| **Play While Downloading** | Priority-aware scheduler (head + tail `moov` atom + sliding seek window) paired with a tokenized `127.0.0.1` HTTP Range server (`206 Partial Content`) planned at M6. |
+| **Play While Downloading** | Priority-aware scheduler (head + tail `moov` atom + sliding seek window) paired with a tokenized `127.0.0.1` HTTP Range server (`206 Partial Content`) built in M6 (Media3 player UI planned at M10). |
 
 > **Engineering reality check:** Ordinary TCP connections cannot be split across radios. Aggregation comes from distributing multiple concurrent peer connections across distinct interfaces. Actual throughput gains depend on swarm peer availability, carrier policies, OEM behavior, and radio hardware—so graceful single-network fallback is a core feature.
 
 ---
 
-## Verified On-Device Proof (M0–M4)
+## Verified Proof (M0–M7)
 
-Real results captured on a physical Android device before writing a single line of torrent protocol code (full log in [docs/testing-results.md](docs/testing-results.md)):
+Real measurements captured on physical Android hardware and Windows dual-link tests (full log in [docs/testing-results.md](docs/testing-results.md)):
 
 | Interface | Java `TcpProbe` | Rust (Tokio + NDK) | DNS Type |
 |---|---|---|---|
@@ -62,6 +62,7 @@ Real results captured on a physical Android device before writing a single line 
 - **M4:** Portable `NetworkTransport` trait (Tokio) + Android NDK `android_setsocknetwork` / `android_getaddrinfofornetwork` (`-P 29`) matched Java's dual-egress public IPs **and** connected directly to a raw IPv4 literal over cellular in `145 ms`.
 - **M5:** From-scratch bencode, `.torrent` v1 metadata (`sha1`), HTTP tracker client, and BEP-3 peer wire protocol (19/19 tests) verified live across **Wi-Fi + Ethernet** against 4 qBittorrent 5.x seeders (`577` seeders, `Bitfield` + `Unchoke` in `3.55 s`).
 - **M6:** Full download & streaming foundation (32/32 tests): downloaded, **SHA-1 verified**, wrote across multi-file boundaries, and checkpointed 2 real *Big Buck Bunny* pieces (`524 KB` in `2.54 s`, readable `.en.srt` subtitle) plus tokenized `127.0.0.1` HTTP Range (`206`) server.
+- **M7:** Adaptive multi-network scheduler, monitoring, policy/quota enforcement, persistent self-healing workers, and live Material 3 dark Network Monitor UI (39/39 tests). Verified **16/16 pieces (`4,194,304 B`)** SHA-1 OK on both **Windows** (`55.9%` Wi-Fi / `44.1%` Ethernet, `1.43 Mbps`, within 0.5% of inverse-RTT optimum) and an **Android 5-event Wi-Fi + Cellular drop/restore torture test** (`57.8%` Wi-Fi / `42.2%` Cellular, zero crashes).
 
 ---
 
@@ -165,9 +166,9 @@ ByTorrent/
 | **M3** | Rust workspace, `cargo-ndk` build & Java ↔ JNI bridge | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`671298f`) |
 | **M4** | Tokio transport, NDK network-bound sockets & NAT64 IPv4-literal validation | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
 | **M5** | Core BitTorrent v1 protocol (bencode, `.torrent`, HTTP trackers, peer wire) | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
-| **M6** | Piece scheduler, SHA-1 verification, storage, resume & **streaming foundation** | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
-| **M7** | Adaptive multi-network bandwidth aggregation, failover & hard quotas | ![Next](https://img.shields.io/badge/Next-FFB300?style=flat-square) |
-| **M8** | Magnets (BEP-9), UDP trackers (BEP-15), DHT (BEP-5), PEX (BEP-11) & seeding | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
+| **M6** | Piece scheduler, SHA-1 verification, storage, resume & **streaming foundation** | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`687166e`) |
+| **M7** | Adaptive multi-network bandwidth aggregation, self-healing failover & live UI | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
+| **M8** | Magnets (BEP-9), UDP trackers (BEP-15), DHT (BEP-5), PEX (BEP-11) & seeding | ![Next](https://img.shields.io/badge/Next-FFB300?style=flat-square) |
 | **M9** | Background service (`onTimeout` / transfer jobs), Room SQLite & crash recovery | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
 | **M10** | Full 5-section Material 3 UI, policies, Media3 player & data-cost estimator | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
 | **M11** | Performance, security & multi-OEM/carrier/NAT64 compatibility matrix | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |

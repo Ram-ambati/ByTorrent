@@ -166,6 +166,21 @@ impl PieceAssembly {
         self.block_spec(idx)
     }
 
+    /// Resets one specific `Requested` block back to `Missing` (used when its owning network drops).
+    pub fn release_block(&mut self, begin: u32) -> bool {
+        if begin % self.block_len != 0 {
+            return false;
+        }
+        let idx = (begin / self.block_len) as usize;
+        if let Some(state) = self.states.get_mut(idx) {
+            if matches!(state, BlockState::Requested { .. }) {
+                *state = BlockState::Missing;
+                return true;
+            }
+        }
+        false
+    }
+
     /// Resets any `Requested` block older than `max_age` back to `Missing` so another
     /// peer/network can take it over immediately.
     pub fn release_stale(&mut self, now: Instant, max_age: std::time::Duration) -> usize {

@@ -15,7 +15,8 @@
 | **M3** | Rust Cargo workspace & Java ↔ JNI integration | Passed (on device) | `671298f` | 2026-12-31 |
 | **M4** | Tokio transport, NDK multinetwork binding & NAT64 IPv4-literal test | Passed (Android + Windows) | `026fbd7` | 2027-01-01 |
 | **M5** | Core BitTorrent v1 protocol (bencode, metainfo, HTTP tracker, peer wire) | Passed (19 unit tests + live multi-network swarm) | `efa01f3` | 2027-01-01 |
-| **M6** | Piece scheduler, SHA-1 verification, storage, resume & HTTP Range server | Passed (32 unit tests + live SHA-1 download) | *(pending commit)* | 2027-01-01 |
+| **M6** | Piece scheduler, SHA-1 verification, storage, resume & HTTP Range server | Passed (32 unit tests + live SHA-1 download) | `687166e` | 2027-01-01 |
+| **M7** | Adaptive multi-network bandwidth aggregation, self-healing failover & live Android UI | Passed (39 unit tests + Windows & Android 5-event torture test) | *(pending commit)* | 2027-01-01 |
 
 > Screenshots referenced during verification were stored locally in gitignored `temp/` (`temp/screenshot.jpeg` and `temp/m2_screenshot.jpeg`) and are intentionally excluded from version control.
 
@@ -181,13 +182,91 @@
 
 ---
 
+## M7 — Adaptive Multi-Network Bandwidth Aggregation & Live Android UI
+
+### Components Implemented
+- **Network Monitoring (`bytorrent-core/src/network/monitoring/`):** `NetworkMetrics`, `NetworkSnapshot`, and `NetworkMetricsRegistry` tracking a 5 s sliding window (`download_bps` / `upload_bps`), EWMA RTT (`0.8 * old + 0.2 * new`), stability score (`0.1..=1.0`), `total_metered_bytes`, and `has_available_unmetered`.
+- **Policy & Quota Enforcement (`bytorrent-core/src/network/policies/`):** `NetworkMode` (`WifiOnly`, `CellularOnly`, `WifiPreferred`, `Combined`), `QuotaState` (`Ok`, `Warning` at 80%, `Exhausted`), `NetworkPolicy`, `PolicyDecision`, speed-cap checks, and cellular seeding default-off.
+- **Adaptive Scheduler (`bytorrent-core/src/network/scheduler/`):** `AdaptiveScheduler` with BDP-aware `target_pipeline_depth` (clamped `2..=32`), per-block `active_leases`, `on_network_lost`, `reap_stalled_leases`, `on_piece_failed`, and live `report()`. Added surgical `release_block` support in `pieces/tracker.rs` and `scheduler/policy.rs`.
+- **Desktop Multi-Network Harness (`bytorrent-cli fetch-multi`):** Runs independent bound workers across local interfaces (e.g., Wi-Fi + Ethernet) sharing one piece scheduler, `DiskStorage`, and `ResumeCheckpoint`.
+- **Android Live JNI Bridge (`bytorrent-android/src/lib.rs`):** Exports `startMultiDownload`, `stopMultiDownload`, `updateNetworks`, and `getDownloadSnapshot` over a `DynamicAndroidTransport` mapping `WIFI_ID = NetworkId(1)` and `CELL_ID = NetworkId(2)` to live Android handles, with persistent, self-healing per-network workers.
+- **Material 3 Dark Network Monitor UI (`MainActivity.java`, `activity_main.xml`):** Edge-to-edge layout showing a combined hero speed card, per-network Wi-Fi (emerald) and Cellular (cyan) cards, mode toggle (`Wi-Fi | Combined | Cellular`), quota toggle (`Unlimited | 1 MB | 2 MB`), Start/Stop button, and a live activity log polling JSON snapshots every `250 ms` via `org.json.JSONObject`. Uses bundled Creative Commons metadata (`app/src/main/assets/big-buck-bunny.torrent`, 21,857 B).
+
+### Unit Tests & Android Build
+- `cargo test -p bytorrent-core`: **39 passed, 0 failed, 0 ignored** in `0.02 s` (includes new monitoring, policy/quota, adaptive scheduler, `release_block`, and `on_piece_failed_clears_orphaned_leases_and_resets_piece` tests).
+- `cargo ndk -t arm64-v8a -P 29 -o app\src\main\jniLibs build --release -p bytorrent-android`: **0 errors, 0 warnings** (`2.85 s`, `[libandroid.so]` confirmed in `DT_NEEDED`).
+- `:app:assembleDebug`: `Build finished successfully.`
+
+### Windows Live Multi-Network Tests (`bytorrent-cli fetch-multi`)
+
+#### Run 1 — 8 Pieces (2 MB) with Live `early eof` Failover
+- **Interfaces & peers:** `net#1` Wi-Fi (`192.168.0.9`) → `45.87.213.213:60629`; `net#2` Ethernet (`10.73.125.45`) → `217.138.216.172:48195`.
+- **Cooperative split & failover:**
+  - Pieces `#0` (`8+8`), `#1` (`8+8`), `#2` (`9+7`) split cooperatively across both links.
+  - `net#2` (Ethernet) dropped with `early eof` → released **`3` in-flight blocks** back to the shared scheduler.
+  - `net#1` (Wi-Fi) rescued piece `#3` (`8+8`), `#4` (`15+1`), and finished `#5`–`#7` (`16+0`).
+
+| Network | Bytes Downloaded | Share | EWMA RTT | Pipeline | Final Policy |
+|---|---:|---:|---:|---:|---|
+| **Wi-Fi** (`net#1`) | `1,572,864 B` | `75.0%` | `533 ms` | `4` | `Allow` |
+| **Ethernet** (`net#2`) | `524,288 B` | `25.0%` | `448 ms` | `0` | `Deny("Network unavailable")` |
+
+- **Result:** `8/8` pieces SHA-1 verified (`2,097,152 B` total) in `19,075 ms` (`0.88 Mbps`), zero corrupted pieces.
+
+#### Run 2 — 16 Pieces (4 MB) Sustained Dual-Link Aggregation
+- **Interfaces & peers:** `net#1` Wi-Fi (`192.168.0.9`) → `149.245.84.90:58088`; `net#2` Ethernet (`10.73.125.45`) → `162.35.188.168:6881`.
+- **Cooperative split:** All `16/16` pieces split across both paths (`10/6` on `#0`–`#2` & `#14`; `9/7` on `#3`–`#5`, `#7`–`#8`, `#10`, `#12`; `8/8` on `#6`, `#9`, `#11`, `#13`, `#15`), `0` drops, `0` SHA-1 errors.
+
+| Network | Bytes Downloaded | Share | EWMA RTT | Pipeline |
+|---|---:|---:|---:|---:|
+| **Wi-Fi** (`net#1`) | `2,342,912 B` | `55.9%` | `506 ms` | `4` |
+| **Ethernet** (`net#2`) | `1,851,392 B` | `44.1%` | `628 ms` | `4` |
+
+- **Result:** `16/16` pieces SHA-1 verified (`4,194,304 B` total) in `23,501 ms` (`1.43 Mbps`). Measured share (**`55.9% / 44.1%`**) landed within **0.5%** of the theoretical inverse-RTT optimum (`55.4% / 44.6%`).
+
+### Android Live Device Tests (`fb1ce7242459`)
+
+#### Baseline Runs (4/4 OK, 0 Crashes)
+- All 4 launches (`01:09:12`, `01:11:41`, `01:12:24`, `01:13:19`) logged `startMultiDownload -> OK` with zero `AndroidRuntime` or `libc` crashes.
+- **`session.resume` (`01:13`):** `downloaded = 4,194,304 B` (`16/16` pieces SHA-1 verified, `piece_count = 1055`, `version = 1`):
+  - **Wi-Fi** (`1`, handle `2928278425613`): `1,753,088 B` (`41.8%`)
+  - **Cellular** (`2`, handle `2919688491021`, IPv6 NAT64): `2,441,216 B` (`58.2%`)
+- **Sparse storage verified** in `/sdcard/Android/data/com.example.bytorrent/files/downloads/m7_live/Big Buck Bunny/`:
+  - Logical sizes: `Big Buck Bunny.mp4` (`276,134,947 B`), `poster.jpg` (`310,380 B`), `Big Buck Bunny.en.srt` (`140 B`).
+  - Actual disk allocation: **`4110 KB`** (~4.1 MB), confirming sparse multi-file writes on Android storage.
+- **Content integrity:** `Big Buck Bunny.en.srt` read verbatim from the device: *"Hello, there... I'm Big Buck Bunny"*.
+
+#### Bugs Caught & Fixed During Live Android Testing
+1. **`SHA-1 FAIL` retry stall loop:** During the initial gap between runs (`01:09:12` → `01:11:41`), `mark_piece_failed` reset `PieceAssembly` without clearing `AdaptiveScheduler::active_leases` or `piece_contribs[piece_idx]`, and workers did not rotate away from a bad or silent peer. **Fix:** Added `AdaptiveScheduler::on_piece_failed(piece_index, pieces)` (with regression unit test), cleared `piece_contribs` on SHA-1 failure, and rotated peers on SHA-1 failure, error, or silence `> 10 s`.
+2. **Permanent worker exit on `os error 103` (`ECONNABORTED`) / `onLost`:** Turning Wi-Fi off mid-download exposed that workers executed `return;` permanently after tracker/peer errors or `onLost`, leaving no surviving worker when Wi-Fi dropped or returned with a new handle. **Fix:** Converted `run_network_worker` into a persistent, self-healing loop that only exits on `cancel` or `verified_pieces >= target_pieces`, pauses cleanly while `handle == 0` or policy denies, re-announces when peers are exhausted, and keeps `available = true` across peer rotation.
+
+#### 5-Event Mid-Download Torture Test (Post-Fix)
+Toggled both radios repeatedly while downloading 16 pieces (`4,194,304 B`) on `fb1ce7242459`:
+
+| Timestamp | Event | Detail |
+|---|---|---|
+| `01:25:06` | Download started | Wi-Fi `#2936868360205` + Cellular `#2919688491021` active |
+| `01:25:12` | Cellular lost | In-flight cellular work released; Wi-Fi kept downloading |
+| `01:25:17` | Cellular restored | Re-adopted with new handle `#2941163327501` |
+| `01:25:27` | Wi-Fi lost | In-flight Wi-Fi work released; Cellular kept downloading |
+| `01:25:36` | Cellular lost (both radios off) | Workers paused cleanly without exiting |
+| `01:25:39` | Wi-Fi restored | Re-adopted with new handle `#2945458294797` and finished transfer |
+
+- **Final `session.resume`:** `16/16` pieces SHA-1 verified, exact sum `2,424,832 + 1,769,472 = 4,194,304 B`, **zero crashes**:
+  - **Wi-Fi** (`1`): `2,424,832 B` (`57.8%`)
+  - **Cellular** (`2`): `1,769,472 B` (`42.2%`)
+
+---
+
 ## Remaining Untested Edge Cases (Carry Forward)
 
-These scenarios are not yet recorded as tested and should be checked during upcoming milestones (especially M7 and M11):
+These scenarios are not yet recorded as tested and should be checked during upcoming milestones:
 
+- [x] **Mid-transfer disconnect recovery (M7):** Verified on Windows (`early eof` released 3 blocks) and Android (5-event Wi-Fi + Cellular drop/restore torture test, `4,194,304 / 4,194,304 B` exact).
+- [x] **Sustained parallel multi-MB transfer (M7):** Verified across 16 pieces (`4 MB`) on both Windows (`55.9% / 44.1%`, `1.43 Mbps`) and Android (`41.8% / 58.2%` baseline, `57.8% / 42.2%` torture test).
+- [ ] **Cellular quota hard-stop UI run (M7/M8 follow-up):** Run the `1 MB` and `2 MB` quota toggle presets end-to-end on device to confirm live cutoff UI state.
+- [ ] **Single-network toggle tests (M2/M4 follow-up):** Verify `Wi-Fi` and `Cellular` single-mode toggles end-to-end with the opposite radio disabled.
 - [ ] **R8 release-build JNI test (M11):** Confirm `NativeEngine` works when release minification/shrinking runs.
-- [ ] **Single-network toggle tests (M2/M4 follow-up):** Tap **Test Both Connections** with Wi-Fi off (cellular active) and with mobile data off (Wi-Fi active) to verify clean error reporting.
-- [ ] **Mid-transfer disconnect recovery (M7):** Close/drop Wi-Fi or cellular *while* bytes are actively streaming.
 - [ ] **Non-464XLAT IPv6-only carriers (M11):** Verify raw IPv4 peer fallback across multiple OEMs/carriers.
-- [ ] **Sustained parallel throughput & battery/thermals (M7):** Verify real combined download speed under multi-megabyte transfers.
+- [ ] **Battery/thermal throttling (M7/M10):** Measure radio power draw and thermal throttling during multi-hundred-MB downloads.
 - [ ] **Android background execution / `onTimeout` checkpointing (M9):** Verify behavior on `targetSdk = 37` when app leaves foreground.

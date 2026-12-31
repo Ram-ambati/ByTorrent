@@ -1,10 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="purple_200">#FFBB86FC</color>
-    <color name="purple_500">#FF6200EE</color>
-    <color name="purple_700">#FF3700B3</color>
-    <color name="teal_200">#FF03DAC5</color>
-    <color name="teal_700">#FF018786</color>
-    <color name="black">#FF000000</color>
-    <color name="white">#FFFFFFFF</color>
+    <!-- Core Dark Surface Palette -->
+    <color name="bt_bg">#FF0B0E14</color>
+    <color name="bt_surface">#FF141923</color>
+    <color name="bt_surface_elevated">#FF1C2331</color>
+    <color name="bt_stroke">#FF273043</color>
+
+    <!-- Text Hierarchy -->
+    <color name="bt_text_primary">#FFF1F5F9</color>
+    <color name="bt_text_secondary">#FF94A3B8</color>
+    <color name="bt_text_muted">#FF64748B</color>
+
+    <!-- Network & Status Accents -->
+    <color name="bt_accent">#FF6366F1</color>
+    <color name="bt_accent_soft">#336366F1</color>
+    <color name="bt_wifi">#FF10B981</color>
+    <color name="bt_wifi_track">#3310B981</color>
+    <color name="bt_cell">#FF38BDF8</color>
+    <color name="bt_cell_track">#3338BDF8</color>
+    <color name="bt_warn">#FFF59E0B</color>
+    <color name="bt_error">#FFEF4444</color>
+    <color name="bt_track_neutral">#FF242C3D</color>
 </resources>

@@ -3,114 +3,395 @@ package com.example.bytorrent.ui;
 import android.annotation.SuppressLint;
 import android.net.Network;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
-import android.widget.Button;
+import android.view.View;
 import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.example.bytorrent.R;
 import com.example.bytorrent.engine.NativeEngine;
 import com.example.bytorrent.network.NetworkMonitor;
-import com.example.bytorrent.network.TcpProbe;
+import com.google.android.material.button.MaterialButton;
+import com.google.android.material.button.MaterialButtonToggleGroup;
+import com.google.android.material.progressindicator.LinearProgressIndicator;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Locale;
+
+/**
+ * Clean, live ByTorrent Network Monitor UI driving the Rust + Tokio engine directly
+ * across Wi-Fi and Cellular with real-time failover, adaptive scheduling, and quotas.
+ */
 public class MainActivity extends AppCompatActivity {
 
-    private static final String TAG = "MainActivity";
+    private static final String TAG = "ByTorrentUI";
+    private static final String TRACKER_URL = "http://tracker.opentrackr.org:1337/announce";
+    private static final String SAMPLE_ASSET = "big-buck-bunny.torrent";
+    private static final int SAMPLE_PIECES = 16; // ~4.00 MB verified download
+    private static final long POLL_INTERVAL_MS = 250L;
+
+    // Matches Rust `NetworkMode` mapping: 0=WifiOnly, 1=CellularOnly, 2=WifiPreferred, 3=Combined.
+    private static final int MODE_WIFI_ONLY = 0;
+    private static final int MODE_CELL_ONLY = 1;
+    private static final int MODE_COMBINED = 3;
 
     private NetworkMonitor networkMonitor;
-    private TextView wifiStatus;
-    private TextView cellStatus;
-    private TextView wifiProbeResult;
-    private TextView cellProbeResult;
-    private TextView rustStatus;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private boolean isRunning = false;
+
+    private TextView statusBadge;
+    private TextView combinedSpeedValue;
+    private LinearProgressIndicator overallProgress;
+    private TextView overallStats;
+
+    private TextView wifiState;
+    private TextView wifiShare;
+    private LinearProgressIndicator wifiProgress;
+    private TextView wifiMetrics;
+    private TextView wifiPeer;
+
+    private TextView cellState;
+    private TextView cellShare;
+    private LinearProgressIndicator cellProgress;
+    private TextView cellMetrics;
+    private TextView cellPeer;
+
+    private MaterialButtonToggleGroup modeToggle;
+    private MaterialButtonToggleGroup quotaToggle;
+    private MaterialButton actionButton;
+    private TextView activityLog;
+
+    private final Runnable pollTask = new Runnable() {
+        @Override
+        public void run() {
+            String json = NativeEngine.getDownloadSnapshot();
+            renderSnapshot(json);
+            if (isRunning) {
+                uiHandler.postDelayed(this, POLL_INTERVAL_MS);
+            }
+        }
+    };
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        applyEdgeToEdgePadding();
+        bindViews();
 
-        // Save views into variables so we can update them or attach listeners later.
-        wifiStatus = findViewById(R.id.wifi_status);
-        cellStatus = findViewById(R.id.cell_status);
-        Button searchButton = findViewById(R.id.search_button);
-        wifiProbeResult = findViewById(R.id.wifi_probe_result);
-        cellProbeResult = findViewById(R.id.cell_probe_result);
-        rustStatus = findViewById(R.id.rust_status);
+        networkMonitor = new NetworkMonitor(this, (label, status) -> runOnUiThread(() -> {
+            // Push live handle changes straight into Rust for mid-download failover!
+            long wifiHandle = currentHandle(networkMonitor.getWifiNetwork());
+            long cellHandle = currentHandle(networkMonitor.getCellNetwork());
+            if (isRunning) {
+                NativeEngine.updateNetworks(wifiHandle, cellHandle);
+            } else {
+                refreshIdleNetworkBadges(wifiHandle, cellHandle);
+            }
+        }));
 
-        // Create NetworkMonitor and pass a listener lambda:
-        // Whenever NetworkMonitor calls listener.onNetworkStatusChanged(label, status),
-        // this block runs.
-        networkMonitor = new NetworkMonitor(this, (label, status) -> {
-            // NetworkCallback runs on a background thread, but Android ONLY allows
-            // updating UI (TextViews) on the main thread. runOnUiThread() switches
-            // us back to the main thread safely.
-            runOnUiThread(() -> {
-                String message = label + ": " + status;
-                if (NetworkMonitor.LABEL_WIFI.equals(label)) {
-                    wifiStatus.setText(message);
-                } else if (NetworkMonitor.LABEL_CELL.equals(label)) {
-                    cellStatus.setText(message);
-                }
-            });
-        });
-
-        // When the button is tapped, test Wi-Fi and Cellular AT THE SAME TIME.
-        searchButton.setOnClickListener(v -> {
-            Network wifi = networkMonitor.getWifiNetwork();
-            Network cell = networkMonitor.getCellNetwork();
-
-            long wifiHandle = (wifi != null) ? wifi.getNetworkHandle() : 0L;
-            long cellHandle = (cell != null) ? cell.getNetworkHandle() : 0L;
-
-            // Keep Java's TcpProbe running right above for side-by-side comparison.
-            runProbe(NetworkMonitor.LABEL_WIFI, wifi, wifiProbeResult);
-            runProbe(NetworkMonitor.LABEL_CELL, cell, cellProbeResult);
-
-            // Run Rust's Tokio + NDK dual-network probe (and NAT64 raw IPv4 test)
-            // on a background thread so we never block Android's UI thread.
-            rustStatus.setText("Rust (Tokio + NDK): Testing...");
-            new Thread(() -> {
-                String rustMessage = NativeEngine.probeNetworks(wifiHandle, cellHandle);
-                Log.d(TAG, "Rust probe -> " + rustMessage);
-                runOnUiThread(() -> rustStatus.setText(
-                        rustMessage != null ? rustMessage : "Rust: error creating string"
-                ));
-            }).start();
+        actionButton.setOnClickListener(v -> {
+            if (isRunning) {
+                stopSession();
+            } else {
+                startSession();
+            }
         });
     }
 
-    /**
-     * Launches a TCP probe on its own background thread so:
-     *   1. Android never throws NetworkOnMainThreadException.
-     *   2. Wi-Fi and Cellular run in parallel instead of waiting for each other.
-     */
+    private void applyEdgeToEdgePadding() {
+        View root = findViewById(R.id.root_container);
+        final int baseLeft = root.getPaddingLeft();
+        final int baseTop = root.getPaddingTop();
+        final int baseRight = root.getPaddingRight();
+        final int baseBottom = root.getPaddingBottom();
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+            v.setPadding(
+                    baseLeft + bars.left,
+                    baseTop + bars.top,
+                    baseRight + bars.right,
+                    baseBottom + bars.bottom
+            );
+            return insets;
+        });
+    }
+
+    private void bindViews() {
+        statusBadge = findViewById(R.id.status_badge);
+        combinedSpeedValue = findViewById(R.id.combined_speed_value);
+        overallProgress = findViewById(R.id.overall_progress);
+        overallStats = findViewById(R.id.overall_stats);
+
+        wifiState = findViewById(R.id.wifi_state);
+        wifiShare = findViewById(R.id.wifi_share);
+        wifiProgress = findViewById(R.id.wifi_progress);
+        wifiMetrics = findViewById(R.id.wifi_metrics);
+        wifiPeer = findViewById(R.id.wifi_peer);
+
+        cellState = findViewById(R.id.cell_state);
+        cellShare = findViewById(R.id.cell_share);
+        cellProgress = findViewById(R.id.cell_progress);
+        cellMetrics = findViewById(R.id.cell_metrics);
+        cellPeer = findViewById(R.id.cell_peer);
+
+        modeToggle = findViewById(R.id.mode_toggle);
+        quotaToggle = findViewById(R.id.quota_toggle);
+        actionButton = findViewById(R.id.btn_action);
+        activityLog = findViewById(R.id.activity_log);
+    }
+
+    private void startSession() {
+        byte[] torrentBytes;
+        try {
+            torrentBytes = readAsset(SAMPLE_ASSET);
+        } catch (IOException e) {
+            activityLog.setText("Error reading torrent asset: " + e.getMessage());
+            return;
+        }
+
+        File outDir = new File(getExternalFilesDir("downloads"), "m7_live");
+        if (!outDir.exists() && !outDir.mkdirs()) {
+            activityLog.setText("Error creating download folder: " + outDir.getAbsolutePath());
+            return;
+        }
+
+        int mode = selectedMode();
+        long quotaBytes = selectedQuotaBytes();
+        long wifiHandle = currentHandle(networkMonitor.getWifiNetwork());
+        long cellHandle = currentHandle(networkMonitor.getCellNetwork());
+
+        String res = NativeEngine.startMultiDownload(
+                torrentBytes,
+                TRACKER_URL,
+                SAMPLE_PIECES,
+                outDir.getAbsolutePath(),
+                wifiHandle,
+                cellHandle,
+                mode,
+                quotaBytes
+        );
+
+        Log.d(TAG, "startMultiDownload -> " + res);
+        if (!"OK".equals(res)) {
+            activityLog.setText(res);
+            return;
+        }
+
+        isRunning = true;
+        setControlsEnabled(false);
+        actionButton.setText(R.string.action_stop_download);
+        actionButton.setBackgroundTintList(
+                ContextCompat.getColorStateList(this, R.color.bt_error)
+        );
+        uiHandler.removeCallbacks(pollTask);
+        uiHandler.post(pollTask);
+    }
+
+    private void stopSession() {
+        NativeEngine.stopMultiDownload();
+        actionButton.setEnabled(false);
+        statusBadge.setText("STOPPING");
+    }
+
+    private void setControlsEnabled(boolean enabled) {
+        modeToggle.setEnabled(enabled);
+        for (int i = 0; i < modeToggle.getChildCount(); i++) {
+            modeToggle.getChildAt(i).setEnabled(enabled);
+        }
+        quotaToggle.setEnabled(enabled);
+        for (int i = 0; i < quotaToggle.getChildCount(); i++) {
+            quotaToggle.getChildAt(i).setEnabled(enabled);
+        }
+    }
+
+    private int selectedMode() {
+        int checked = modeToggle.getCheckedButtonId();
+        if (checked == R.id.btn_mode_wifi) {
+            return MODE_WIFI_ONLY;
+        } else if (checked == R.id.btn_mode_cell) {
+            return MODE_CELL_ONLY;
+        }
+        return MODE_COMBINED;
+    }
+
+    private long selectedQuotaBytes() {
+        int checked = quotaToggle.getCheckedButtonId();
+        if (checked == R.id.btn_quota_1mb) {
+            return 1024L * 1024L;
+        } else if (checked == R.id.btn_quota_2mb) {
+            return 2L * 1024L * 1024L;
+        }
+        return -1L; // Unlimited
+    }
+
     @SuppressLint("SetTextI18n")
-    private void runProbe(String label, Network network, TextView targetView) {
-        targetView.setText(label + " IP: Testing...");
+    private void refreshIdleNetworkBadges(long wifiHandle, long cellHandle) {
+        wifiState.setText(wifiHandle != 0 ? "Ready" : "Offline");
+        wifiState.setTextColor(ContextCompat.getColor(
+                this, wifiHandle != 0 ? R.color.bt_wifi : R.color.bt_text_muted));
+        cellState.setText(cellHandle != 0 ? "Ready" : "Offline");
+        cellState.setTextColor(ContextCompat.getColor(
+                this, cellHandle != 0 ? R.color.bt_cell : R.color.bt_text_muted));
+    }
 
-        new Thread(() -> {
-            String result = TcpProbe.fetchPublicIp(network);
-            Log.d(TAG, label + " probe -> " + result);
+    @SuppressLint("SetTextI18n")
+    private void renderSnapshot(String json) {
+        try {
+            JSONObject obj = new JSONObject(json);
+            boolean running = obj.optBoolean("running", false);
+            boolean done = obj.optBoolean("done", false);
+            String status = obj.optString("status", "READY");
+            int verified = obj.optInt("verified", 0);
+            int target = obj.optInt("target", SAMPLE_PIECES);
+            long totalBytes = obj.optLong("totalBytes", 0);
+            long targetBytes = Math.max(1, obj.optLong("targetBytes", 1));
+            double combinedMbps = obj.optDouble("combinedMbps", 0.0);
+            long elapsedMs = obj.optLong("elapsedMs", 0);
 
-            // Switch back to the UI thread before touching the TextView.
-            runOnUiThread(() -> targetView.setText(label + " IP: " + result));
-        }).start();
+            statusBadge.setText(status);
+            int badgeColor = done ? R.color.bt_wifi
+                    : running ? R.color.bt_accent
+                    : R.color.bt_text_secondary;
+            statusBadge.setTextColor(ContextCompat.getColor(this, badgeColor));
+
+            combinedSpeedValue.setText(String.format(Locale.US, "%.2f", combinedMbps));
+            int pct = (int) Math.min(1000, (verified * 1000L) / Math.max(1, target));
+            overallProgress.setProgress(pct);
+            overallStats.setText(String.format(
+                    Locale.US,
+                    "%d / %d pieces  ·  %.2f / %.2f MB  ·  %.1f s",
+                    verified,
+                    target,
+                    totalBytes / (1024.0 * 1024.0),
+                    targetBytes / (1024.0 * 1024.0),
+                    elapsedMs / 1000.0
+            ));
+
+            JSONObject wifi = obj.optJSONObject("wifi");
+            if (wifi != null) {
+                renderNetCard(wifi, wifiState, wifiShare, wifiProgress, wifiMetrics, wifiPeer, R.color.bt_wifi);
+            }
+            JSONObject cell = obj.optJSONObject("cell");
+            if (cell != null) {
+                renderNetCard(cell, cellState, cellShare, cellProgress, cellMetrics, cellPeer, R.color.bt_cell);
+            }
+
+            JSONArray recent = obj.optJSONArray("recent");
+            if (recent != null && recent.length() > 0) {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < recent.length(); i++) {
+                    if (i > 0) sb.append('\n');
+                    sb.append(recent.optString(i));
+                }
+                activityLog.setText(sb.toString());
+            }
+
+            if (!running && isRunning) {
+                isRunning = false;
+                actionButton.setEnabled(true);
+                actionButton.setText(R.string.action_start_download);
+                actionButton.setBackgroundTintList(
+                        ContextCompat.getColorStateList(this, R.color.bt_accent)
+                );
+                setControlsEnabled(true);
+                uiHandler.removeCallbacks(pollTask);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to parse snapshot JSON", e);
+        }
+    }
+
+    @SuppressLint("SetTextI18n")
+    private void renderNetCard(
+            JSONObject net,
+            TextView stateView,
+            TextView shareView,
+            LinearProgressIndicator bar,
+            TextView metricsView,
+            TextView peerView,
+            int activeColorRes
+    ) {
+        boolean available = net.optBoolean("available", false);
+        long bytes = net.optLong("bytes", 0);
+        double sharePct = net.optDouble("sharePct", 0.0);
+        long rttMs = net.optLong("rttMs", 0);
+        int pipeline = net.optInt("pipeline", 0);
+        String decision = net.optString("decision", "Waiting");
+        String peer = net.optString("peer", "");
+
+        stateView.setText(decision);
+        int color = "Active".equals(decision) && available ? activeColorRes
+                : decision.contains("quota") ? R.color.bt_warn
+                : R.color.bt_text_muted;
+        stateView.setTextColor(ContextCompat.getColor(this, color));
+
+        shareView.setText(String.format(Locale.US, "%.1f%%", sharePct));
+        bar.setProgress((int) Math.round(sharePct * 10.0));
+
+        String rttStr = rttMs > 0 ? (rttMs + " ms") : "—";
+        metricsView.setText(String.format(
+                Locale.US,
+                "%.2f MB  ·  RTT %s  ·  Pipe %d",
+                bytes / (1024.0 * 1024.0),
+                rttStr,
+                pipeline
+        ));
+        peerView.setText(peer.isEmpty() ? "Peer: idle" : "Peer: " + peer);
+    }
+
+    private long currentHandle(@Nullable Network network) {
+        return network != null ? network.getNetworkHandle() : 0L;
+    }
+
+    private byte[] readAsset(String name) throws IOException {
+        try (InputStream in = getAssets().open(name);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
     }
 
     @Override
     protected void onStart() {
         super.onStart();
-        // Start requesting Wi-Fi and cellular when the screen becomes visible.
         networkMonitor.start();
+        refreshIdleNetworkBadges(
+                currentHandle(networkMonitor.getWifiNetwork()),
+                currentHandle(networkMonitor.getCellNetwork())
+        );
     }
 
     @Override
     protected void onStop() {
         super.onStop();
-        // Release the network requests when you leave the app so cellular doesn't
-        // keep draining battery in the background.
+        uiHandler.removeCallbacks(pollTask);
         networkMonitor.stop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (isRunning) {
+            NativeEngine.stopMultiDownload();
+        }
     }
 }

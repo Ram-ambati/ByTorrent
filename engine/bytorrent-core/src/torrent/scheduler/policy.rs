@@ -280,6 +280,13 @@ impl PieceScheduler {
         }
     }
 
+    /// Releases one specific in-flight block back to `Missing` (surgical failover on network loss).
+    pub fn release_block(&mut self, piece_index: usize, begin: u32) -> bool {
+        self.in_progress
+            .get_mut(&piece_index)
+            .is_some_and(|a| a.release_block(begin))
+    }
+
     /// Releases any stalled block request older than `max_age` across all in-progress pieces.
     pub fn release_stale_blocks(&mut self, now: Instant, max_age: Duration) -> usize {
         self.in_progress

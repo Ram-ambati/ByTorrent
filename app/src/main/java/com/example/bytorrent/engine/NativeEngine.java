@@ -1,20 +1,42 @@
 package com.example.bytorrent.engine;
 
 /**
- * Thin Java bridge to our compiled Rust library (libbytorrent_android.so).
+ * Thin Java bridge to ByTorrent's compiled Rust + Tokio engine (libbytorrent_android.so).
  */
 public class NativeEngine {
 
-    // Using this instead of a manual libLoader() method guarantees we can never forget
-    // to load the .so file and crash with UnsatisfiedLinkError.
     static {
         System.loadLibrary("bytorrent_android");
     }
 
-    // Must match the exact Rust function name in engine/bytorrent-android/src/lib.rs:
+    // Legacy M3/M4 checks (kept for reference).
     public static native String describeNetworks(long wifiHandle, long cellHandle);
-
-    // M4: Runs simultaneous Wi-Fi + Cellular TCP probes + raw IPv4 NAT64 test inside Rust (Tokio).
-    // Call from a background thread (never on the UI thread!).
     public static native String probeNetworks(long wifiHandle, long cellHandle);
+
+    /**
+     * Starts a live SHA-1 verified multi-network download over Wi-Fi and Cellular.
+     *
+     * @param mode               0=WifiOnly, 1=CellularOnly, 2=WifiPreferred, 3=Combined
+     * @param cellularQuotaBytes <= 0 for unlimited, or hard stop byte limit
+     * @return "OK" on launch or "ERR: ..." on failure
+     */
+    public static native String startMultiDownload(
+            byte[] torrentBytes,
+            String trackerUrl,
+            int pieceCount,
+            String outDir,
+            long wifiHandle,
+            long cellHandle,
+            int mode,
+            long cellularQuotaBytes
+    );
+
+    /** Signals the active Rust Tokio session to stop and flush its checkpoint. */
+    public static native void stopMultiDownload();
+
+    /** Pushes live NetworkHandle changes from ConnectivityManager into Rust (live failover!). */
+    public static native void updateNetworks(long wifiHandle, long cellHandle);
+
+    /** Returns a compact JSON snapshot of engine-measured speeds, shares, RTT, and piece events. */
+    public static native String getDownloadSnapshot();
 }

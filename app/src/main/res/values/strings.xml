@@ -1,9 +1,28 @@
 <resources>
     <string name="app_name">ByTorrent</string>
-    <string name="wi_fi_waiting">Wi-Fi: waiting...</string>
-    <string name="cellular_waiting">Cellular: waiting…</string>
-    <string name="test_both_connections">Test Both Connections</string>
-    <string name="wifi_probe_result">Wi-Fi IP: not tested yet</string>
-    <string name="cell_probe_result">Cellular IP: not tested yet</string>
-    <string name="rust_no_status">Rust: no status yet</string>
+    <string name="subtitle_engine">Multi-Network · Rust + Tokio</string>
+    <string name="status_ready">READY</string>
+    <string name="label_combined_throughput">COMBINED THROUGHPUT</string>
+    <string name="torrent_sample_title">Big Buck Bunny · 16 pieces (4.00 MB)</string>
+    <string name="speed_zero">0.00</string>
+    <string name="unit_mbps">Mbps</string>
+    <string name="label_wifi">Wi-Fi</string>
+    <string name="label_cellular">Cellular</string>
+    <string name="label_network_mode">Network Mode</string>
+    <string name="mode_wifi">Wi-Fi</string>
+    <string name="mode_combined">Combined</string>
+    <string name="mode_cellular">Cellular</string>
+    <string name="label_cellular_quota">Cellular Quota</string>
+    <string name="quota_unlimited">Unlimited</string>
+    <string name="quota_1mb">1 MB</string>
+    <string name="quota_2mb">2 MB</string>
+    <string name="action_start_download">Start Download</string>
+    <string name="action_stop_download">Stop Download</string>
+    <string name="label_live_activity">Live Activity</string>
+    <string name="activity_empty">Tap Start Download to combine Wi-Fi &amp; Cellular in real time.</string>
+    <string name="state_waiting">Waiting</string>
+    <string name="share_zero">0.0%</string>
+    <string name="metrics_placeholder">0.00 MB · RTT — · Pipe 0</string>
+    <string name="peer_none">Peer: idle</string>
+    <string name="progress_placeholder">0 / 16 pieces · 0.00 / 4.00 MB · 0.0 s</string>
 </resources>

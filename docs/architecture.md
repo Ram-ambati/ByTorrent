@@ -1,6 +1,6 @@
 # ByTorrent Architecture
 
-> **Status:** M0–M6 Verified (On-Device M1–M4 + Live Verified Download M6) · Tokio Architecture (M0–M12)  
+> **Status:** M0–M7 Verified (Windows + Android Live Torture Test) · Tokio Architecture (M0–M12)  
 > **App Language:** Java 11 (Android XML Views + Material 3)  
 > **Engine Language:** Rust + **Tokio** (custom, platform-agnostic BitTorrent engine)  
 > **Native Bridge:** JNI (initial integration; swappable behind thin adapter if needed)  
@@ -206,7 +206,7 @@ sequenceDiagram
 3. **Bind before `connect()`.** Every TCP (and future UDP) socket must be bound to its logical network handle via `android_setsocknetwork` prior to connecting.
 4. **Assume cellular is outbound-only.** Strict CGNAT prevents inbound peer connections on most carriers. Keep listener sockets and inbound discovery primarily on Wi-Fi/Ethernet.
 5. **Treat `NetworkHandle` as ephemeral.** Carry a generation/handle on every registration and removal event so stale `onLost` callbacks never evict a newer network.
-6. **Continuous failure recovery.** Losing Wi-Fi mid-transfer (even on a 20 GB torrent) must release in-flight block leases, keep cellular/Ethernet transfers running, open replacement connections on surviving paths, and automatically re-adopt Wi-Fi when it returns—with zero user intervention.
+6. **Continuous failure recovery (verified in M7).** Losing Wi-Fi or cellular mid-transfer (even if both radios drop briefly) must release in-flight block leases, keep surviving transfers running, re-announce when peer lists run dry, and automatically re-adopt restored interfaces with new `NetworkHandle` values—with zero user intervention. Per-network workers run as **persistent, self-healing loops** that pause cleanly while `handle == 0` or policy denies and never exit permanently on `ECONNABORTED` / `onLost` (only on explicit cancel or target completion).
 
 ### 5.3 Intelligent Network Manager & Adaptive Scheduler
 
@@ -222,7 +222,7 @@ sequenceDiagram
 **Adaptive allocation & shared piece/block scheduler:**
 - One **shared view** of pieces and **16 KiB blocks** across all peer connections on every network.
 - Dynamically adjust per-network request pipelines as throughput/RTT changes (e.g., if Wi-Fi congests, reduce new Wi-Fi assignments and shift work to Cellular/Ethernet; ramp Wi-Fi back up gradually as it recovers).
-- Track block leases to prevent unnecessary duplicate requests, reassign stalled requests, prioritize rare/useful pieces, and use endgame stealing near completion.
+- Track block leases to prevent unnecessary duplicate requests, reassign stalled requests, clear orphaned leases & per-network contribution records on SHA-1 failure (`on_piece_failed`), prioritize rare/useful pieces, and use endgame stealing near completion.
 - Detect when adding a secondary network *hurts* performance (excessive retries, stalling, high latency overhead) and back off automatically.
 - **Hard quota enforcement lives below the scheduler:** count payload, framing, tracker traffic, and retries against cellular budgets with soft-warning and hard-stop thresholds (plus hysteresis to prevent flapping).
 
@@ -338,9 +338,9 @@ A torrent client parses bytes from anonymous internet peers—treat the entire e
 | **M3** | Rust integration & JNI bridge | ✅ Done | Commit `671298f`. `bytorrent-android` `cdylib` (`cargo-ndk`, NDK `30.0.16248370`) passes live `NetworkHandle` IDs across JNI; R8 keep rule added. |
 | **M4** | Tokio transport, NDK network-bound sockets & NAT64 validation | ✅ Done | Portable `NetworkTransport` trait + `DefaultTransport` (2 tests passing); `AndroidTransport` (`android_setsocknetwork` + `android_getaddrinfofornetwork` with `-P 29`); matched Java dual public IPs + raw IPv4 `104.26.13.205:80` connected in `145 ms` over cellular ([testing-results.md](testing-results.md)). |
 | **M5** | Core BitTorrent protocol implementation | ✅ Done | 19/19 unit tests + clean Android `-P 29` build; live multi-network *Big Buck Bunny* announce (`577` seeders) & concurrent handshakes/bitfields/unchokes over **Wi-Fi + Ethernet** ([testing-results.md](testing-results.md)). |
-| **M6** | Piece scheduling, verification, storage & streaming foundation | ✅ Done | 32/32 unit tests + clean Android `-P 29` build; downloaded & SHA-1 verified 2 real *Big Buck Bunny* pieces (`524 KB`, `1.65 Mbps`), reloaded atomic `session.resume`, and verified `127.0.0.1` HTTP Range `206` server ([testing-results.md](testing-results.md)). |
-| **M7** | Multi-network bandwidth aggregation | ⏭ Next | Adaptive Tokio multi-network scheduler, dynamic pipelining, stall/endgame stealing, failover recovery, hard cellular quotas & speed caps (simulator + device). |
-| **M8** | DHT, PEX, magnet metadata & advanced protocol support | Pending | BEP-9 magnets, BEP-15 UDP trackers, BEP-5 DHT, BEP-11 PEX, upload/seeding controls (uTP / v2 / MSE later). |
+| **M6** | Piece scheduling, verification, storage & streaming foundation | ✅ Done | Commit `687166e`. 32/32 unit tests + clean Android `-P 29` build; downloaded & SHA-1 verified 2 real *Big Buck Bunny* pieces (`524 KB`, `1.65 Mbps`), reloaded atomic `session.resume`, and verified `127.0.0.1` HTTP Range `206` server ([testing-results.md](testing-results.md)). |
+| **M7** | Multi-network bandwidth aggregation | ✅ Done | 39/39 unit tests + clean Android `-P 29` build. `AdaptiveScheduler`, `NetworkMetricsRegistry`, `NetworkPolicy`/quotas, `on_piece_failed` lease cleanup, persistent self-healing per-network workers, `fetch-multi` CLI, and live Material 3 dark Network Monitor UI. Verified on Windows (`16/16`, `55.9% / 44.1%`, `1.43 Mbps`) and Android 5-event drop/restore torture test (`4,194,304 / 4,194,304 B`, `57.8% / 42.2%`, 0 crashes) ([testing-results.md](testing-results.md)). |
+| **M8** | DHT, PEX, magnet metadata & advanced protocol support | ⏭ Next | BEP-9 magnets, BEP-15 UDP trackers, BEP-5 DHT, BEP-11 PEX, upload/seeding controls (uTP / v2 / MSE later). |
 | **M9** | Background downloads, persistence & recovery | Pending | Foreground Service (`onTimeout` checkpointing) / transfer jobs, Room SQLite migrations, process-kill/reboot/low-storage recovery, file export. |
 | **M10** | Full UI, monitoring & user policies | Pending | 5-section Material 3 UI (Dashboard, Details, Network Monitor, Library, Settings), policies, schedules, and data-cost estimator. |
 | **M11** | Performance, security & compatibility testing | Pending | Memory/battery/disk profiling, untrusted-input & path-safety audits, multi-OEM/carrier/NAT64 matrix, R8 release-build JNI testing. |

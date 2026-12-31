@@ -5,4 +5,4 @@ edition = "2021"
 
 [dependencies]
 bytorrent-core = { path = "../bytorrent-core" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
