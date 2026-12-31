@@ -7,7 +7,7 @@
 *Intelligent scheduling across Wi-Fi, Cellular, and Ethernet — built Android-first, Windows-second, with zero core rewrites.*
 
 <p>
-  <img src="https://img.shields.io/badge/status-M0--M5%20Verified%20%7C%20M6%20Next-00C853?style=for-the-badge" alt="Status: M0-M5 Verified, M6 Next" />
+  <img src="https://img.shields.io/badge/status-M0--M6%20Verified%20%7C%20M7%20Next-00C853?style=for-the-badge" alt="Status: M0-M6 Verified, M7 Next" />
   <img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=for-the-badge" alt="License: AGPL-3.0" />
   <a href="https://github.com/Ram-ambati/ByTorrent/commits/main">
     <img src="https://img.shields.io/github/last-commit/Ram-ambati/ByTorrent?style=for-the-badge&color=5E35B1" alt="Last Commit" />
@@ -61,6 +61,7 @@ Real results captured on a physical Android device before writing a single line 
 - **M3:** `libbytorrent_android.so` (`cargo-ndk`, NDK `30.0.16248370`, `arm64-v8a`) loads cleanly in Java and passes both live `NetworkHandle` values across JNI.
 - **M4:** Portable `NetworkTransport` trait (Tokio) + Android NDK `android_setsocknetwork` / `android_getaddrinfofornetwork` (`-P 29`) matched Java's dual-egress public IPs **and** connected directly to a raw IPv4 literal over cellular in `145 ms`.
 - **M5:** From-scratch bencode, `.torrent` v1 metadata (`sha1`), HTTP tracker client, and BEP-3 peer wire protocol (19/19 tests) verified live across **Wi-Fi + Ethernet** against 4 qBittorrent 5.x seeders (`577` seeders, `Bitfield` + `Unchoke` in `3.55 s`).
+- **M6:** Full download & streaming foundation (32/32 tests): downloaded, **SHA-1 verified**, wrote across multi-file boundaries, and checkpointed 2 real *Big Buck Bunny* pieces (`524 KB` in `2.54 s`, readable `.en.srt` subtitle) plus tokenized `127.0.0.1` HTTP Range (`206`) server.
 
 ---
 
@@ -164,8 +165,8 @@ ByTorrent/
 | **M3** | Rust workspace, `cargo-ndk` build & Java ↔ JNI bridge | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`671298f`) |
 | **M4** | Tokio transport, NDK network-bound sockets & NAT64 IPv4-literal validation | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
 | **M5** | Core BitTorrent v1 protocol (bencode, `.torrent`, HTTP trackers, peer wire) | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
-| **M6** | Piece scheduler, SHA-1 verification, storage, resume & **streaming foundation** | ![Next](https://img.shields.io/badge/Next-FFB300?style=flat-square) |
-| **M7** | Adaptive multi-network bandwidth aggregation, failover & hard quotas | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
+| **M6** | Piece scheduler, SHA-1 verification, storage, resume & **streaming foundation** | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
+| **M7** | Adaptive multi-network bandwidth aggregation, failover & hard quotas | ![Next](https://img.shields.io/badge/Next-FFB300?style=flat-square) |
 | **M8** | Magnets (BEP-9), UDP trackers (BEP-15), DHT (BEP-5), PEX (BEP-11) & seeding | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
 | **M9** | Background service (`onTimeout` / transfer jobs), Room SQLite & crash recovery | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
 | **M10** | Full 5-section Material 3 UI, policies, Media3 player & data-cost estimator | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |

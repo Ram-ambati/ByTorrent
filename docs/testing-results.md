@@ -14,7 +14,8 @@
 | **M2** | Simultaneous bound TCP connections & per-network DNS | Passed (on device) | `0819040` | 2026-12-31 |
 | **M3** | Rust Cargo workspace & Java ↔ JNI integration | Passed (on device) | `671298f` | 2026-12-31 |
 | **M4** | Tokio transport, NDK multinetwork binding & NAT64 IPv4-literal test | Passed (Android + Windows) | `026fbd7` | 2027-01-01 |
-| **M5** | Core BitTorrent v1 protocol (bencode, metainfo, HTTP tracker, peer wire) | Passed (19 unit tests + live multi-network swarm) | *(pending commit)* | 2027-01-01 |
+| **M5** | Core BitTorrent v1 protocol (bencode, metainfo, HTTP tracker, peer wire) | Passed (19 unit tests + live multi-network swarm) | `efa01f3` | 2027-01-01 |
+| **M6** | Piece scheduler, SHA-1 verification, storage, resume & HTTP Range server | Passed (32 unit tests + live SHA-1 download) | *(pending commit)* | 2027-01-01 |
 
 > Screenshots referenced during verification were stored locally in gitignored `temp/` (`temp/screenshot.jpeg` and `temp/m2_screenshot.jpeg`) and are intentionally excluded from version control.
 
@@ -159,6 +160,24 @@
 | **Ethernet** (`net#2`) | `10.73.125.45` | OK (`577` seeders, `182` leechers, `50` peers) | `82.67.153.77:43107` (`-qB5100-`), `46.29.25.123:45546` (`-qB5310-`) | `Bitfield (132 B)`, `Unchoke` |
 
 *(Exact bitfield math: `ceil(1055 / 8) = 132` bytes.)*
+
+---
+
+## M6 — Piece Scheduling, Verification, Storage, Resume & Streaming Foundation
+
+### Unit Tests & Android Build
+- `cargo test -p bytorrent-core`: **32 passed, 0 failed** in `0.04 s` (MSB `Bitfield` + spare-bit checks, 16 KiB `PieceAssembly` + zero-alloc `has_missing`, SHA-1 verification, multi-file `DiskStorage` + symlink/path confinement, `PieceScheduler` rarest-first + head/tail/sliding-window streaming + seek preemption, atomic `ResumeCheckpoint`, tokenized `127.0.0.1` HTTP Range `StreamServer`).
+- `cargo ndk -t arm64-v8a -P 29 build --release -p bytorrent-android`: **0 errors, 0 warnings** (`3.98 s`).
+
+### Live End-to-End Swarm Download (`bytorrent-cli fetch-sample`)
+- **Command:** `cargo run -p bytorrent-cli -- fetch-sample ..\temp\big-buck-bunny.torrent http://tracker.opentrackr.org:1337/announce 2 ..\temp\m6_sample`
+- **Connected peer:** `78.72.234.67:52598` (unchoked, holds target pieces)
+- **Verified output:**
+  - `[SHA-1 OK]` piece `#0` (`262144` bytes verified & written across `.en.srt` + `.mp4`)
+  - `[SHA-1 OK]` piece `#1` (`262144` bytes verified & written)
+  - Total: `524,288` bytes in `2542 ms` (`1.65 Mbps`), 8× pipelined 16 KiB block requests
+  - Atomic `ResumeCheckpoint` saved & reloaded cleanly (`2/1055` pieces verified)
+  - File #0 (`Big Buck Bunny.en.srt`, 140 bytes at offset 0) read back verbatim: *"Hello, there... I'm Big Buck Bunny"*.
 
 ---
 

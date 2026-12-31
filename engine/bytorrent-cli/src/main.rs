@@ -9,20 +9,26 @@
 //       Parses a real .torrent file, announces to its HTTP tracker, completes a
 //       real 68-byte BitTorrent handshake with live peers, and prints their messages.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytorrent_core::network::transport::{
     probe_public_ip, BoxFuture, DefaultTransport, NetworkId, NetworkTransport,
 };
 use bytorrent_core::torrent::metadata::metainfo::TorrentMetadata;
+use bytorrent_core::torrent::pieces::tracker::Bitfield;
 use bytorrent_core::torrent::protocol::wire::{
     perform_handshake, read_message, write_message, Handshake, PeerMessage,
 };
+use bytorrent_core::torrent::resume::checkpoint::ResumeCheckpoint;
+use bytorrent_core::torrent::scheduler::policy::{PiecePriority, PieceScheduler};
+use bytorrent_core::torrent::storage::disk::DiskStorage;
 use bytorrent_core::torrent::trackers::http::{self, AnnounceRequest, TrackerEvent};
+use bytorrent_core::torrent::verification::verify_piece;
 use tokio::net::{lookup_host, TcpSocket, TcpStream};
 use tokio::time::timeout;
 
@@ -98,6 +104,21 @@ async fn main() {
             })
             .collect();
         inspect_torrent(path, extra_tracker, local_ips).await;
+        return;
+    }
+
+    if args.first().map(String::as_str) == Some("fetch-sample") {
+        let (Some(path), Some(tracker), Some(pieces_s), Some(out_dir)) =
+            (args.get(1), args.get(2), args.get(3), args.get(4))
+        else {
+            eprintln!("Usage: bytorrent-cli fetch-sample <file.torrent> <http-tracker> <piece-count> <out-dir>");
+            std::process::exit(1);
+        };
+        let piece_limit: usize = pieces_s.parse().unwrap_or_else(|e| {
+            eprintln!("Invalid piece-count '{pieces_s}': {e}");
+            std::process::exit(1);
+        });
+        fetch_sample(path, tracker, piece_limit, Path::new(out_dir)).await;
         return;
     }
 
@@ -353,5 +374,206 @@ async fn inspect_torrent(path: &str, extra_tracker: Option<&str>, local_ips: Vec
             Ok(report) => println!("{report}"),
             Err(e) => eprintln!("Network task panicked: {e}"),
         }
+    }
+}
+
+/// M6 end-to-end proof: downloads `piece_limit` real pieces from the live swarm
+/// using every M5+M6 module together (metadata -> tracker -> handshake ->
+/// PieceScheduler -> 16 KiB pipelined requests -> SHA-1 verify -> DiskStorage -> ResumeCheckpoint).
+async fn fetch_sample(path: &str, tracker_url: &str, piece_limit: usize, out_dir: &Path) {
+    let raw = std::fs::read(path).expect("failed to read .torrent");
+    let meta = TorrentMetadata::from_bytes(&raw).expect("failed to parse .torrent");
+    let target_pieces = piece_limit.min(meta.piece_count());
+    let peer_id = *b"-BT0001-000000000002";
+
+    println!("\n=== M6 Live Sample Download ===");
+    println!("  Torrent       : {} ({})", meta.name, meta.info_hash);
+    println!("  Target pieces : {} (pieces 0..{})", target_pieces, target_pieces);
+    println!("  Output dir    : {}", out_dir.display());
+
+    // Mark ONLY the requested first `target_pieces` Urgent; skip everything else!
+    let mut scheduler = PieceScheduler::new(meta.piece_count(), meta.piece_length, meta.total_length);
+    for idx in 0..meta.piece_count() {
+        let prio = if idx < target_pieces {
+            PiecePriority::Urgent
+        } else {
+            PiecePriority::Skip
+        };
+        scheduler.set_piece_priority(idx, prio);
+    }
+
+    let mut disk = DiskStorage::open(out_dir, &meta).expect("failed to open DiskStorage");
+
+    let transport = Arc::new(DefaultTransport);
+    let net_id = NetworkId(0);
+    let req = AnnounceRequest {
+        info_hash: meta.info_hash,
+        peer_id,
+        port: 6881,
+        uploaded: 0,
+        downloaded: 0,
+        left: meta.total_length,
+        compact: true,
+        event: Some(TrackerEvent::Started),
+    };
+
+    let resp = http::announce(transport.as_ref(), net_id, tracker_url, &req)
+        .await
+        .expect("HTTP tracker announce failed");
+    println!("  Tracker OK    : {} peers available", resp.peers.len());
+
+    // Find the first live peer that accepts our handshake and sends a valid Bitfield.
+    let mut peers = tokio::task::JoinSet::new();
+    let info_hash = meta.info_hash;
+    let piece_count = meta.piece_count();
+    for addr in resp.peers.into_iter().take(50) {
+        let t = Arc::clone(&transport);
+        peers.spawn(async move {
+            let mut stream = timeout(Duration::from_secs(4), t.connect_tcp(net_id, addr))
+                .await
+                .map_err(|_| ())?
+                .map_err(|_| ())?;
+            let hs = Handshake::new(info_hash, peer_id);
+            let _remote = perform_handshake(&mut stream, &hs).await.map_err(|_| ())?;
+            write_message(&mut stream, &PeerMessage::Interested)
+                .await
+                .map_err(|_| ())?;
+
+            let mut bf = Bitfield::empty(piece_count);
+            let mut unchoked = false;
+            for _ in 0..6 {
+                let msg = timeout(Duration::from_secs(4), read_message(&mut stream))
+                    .await
+                    .map_err(|_| ())?
+                    .map_err(|_| ())?;
+                match msg {
+                    PeerMessage::Bitfield(bits) => {
+                        bf = Bitfield::from_wire_bytes(&bits, piece_count).map_err(|_| ())?;
+                    }
+                    PeerMessage::Have { piece_index } => bf.set(piece_index as usize, true),
+                    PeerMessage::Unchoke => {
+                        unchoked = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if unchoked && (0..target_pieces).all(|i| bf.has(i)) {
+                Ok::<_, ()>((addr, stream, bf))
+            } else {
+                Err(())
+            }
+        });
+    }
+
+    let mut chosen = None;
+    while let Some(res) = peers.join_next().await {
+        if let Ok(Ok(found)) = res {
+            chosen = Some(found);
+            peers.abort_all();
+            break;
+        }
+    }
+
+    let (peer_addr, mut stream, peer_bf) = chosen.expect("no live unchoking seeder found");
+    println!("  Connected to  : {peer_addr} (unchoked, holds all target pieces)");
+    scheduler.add_peer_bitfield(&peer_bf);
+
+    let start = Instant::now();
+    let pipeline_depth = 8usize;
+    let mut in_flight = 0usize;
+    let mut bytes_downloaded = 0u64;
+    let mut verified_pieces = 0usize;
+
+    while verified_pieces < target_pieces {
+        // Fill request pipeline up to `pipeline_depth` concurrent 16 KiB blocks.
+        while in_flight < pipeline_depth {
+            let Some(block) = scheduler.pick_next_block(&peer_bf, Instant::now()) else {
+                break;
+            };
+            write_message(
+                &mut stream,
+                &PeerMessage::Request {
+                    index: block.piece_index as u32,
+                    begin: block.begin,
+                    length: block.length,
+                },
+            )
+            .await
+            .expect("failed to send Request");
+            in_flight += 1;
+        }
+
+        let msg = timeout(Duration::from_secs(10), read_message(&mut stream))
+            .await
+            .expect("timed out waiting for peer message")
+            .expect("wire read error");
+
+        if let PeerMessage::Piece { index, begin, block } = msg {
+            in_flight = in_flight.saturating_sub(1);
+            bytes_downloaded += block.len() as u64;
+            let piece_idx = index as usize;
+
+            if let Some(full_piece) = scheduler
+                .record_block(piece_idx, begin, &block)
+                .expect("invalid block received")
+            {
+                let expected_hash = &meta.piece_hashes[piece_idx];
+                if verify_piece(&full_piece, expected_hash) {
+                    disk.write_piece(piece_idx, &full_piece)
+                        .expect("disk write failed");
+                    scheduler.mark_piece_verified(piece_idx);
+                    verified_pieces += 1;
+                    println!(
+                        "  [SHA-1 OK] piece #{piece_idx} ({} bytes verified & written)",
+                        full_piece.len()
+                    );
+                } else {
+                    scheduler.mark_piece_failed(piece_idx);
+                    println!("  [SHA-1 FAIL] piece #{piece_idx} — reset for retry!");
+                }
+            }
+        }
+    }
+
+    disk.flush_all().expect("disk flush failed");
+    let elapsed_ms = start.elapsed().as_millis().max(1);
+    let kbps = (bytes_downloaded as f64 * 8.0) / (elapsed_ms as f64);
+    println!(
+        "  Downloaded    : {} bytes in {} ms ({:.2} Mbps)",
+        bytes_downloaded,
+        elapsed_ms,
+        kbps / 1000.0
+    );
+
+    // Save & reload atomic ResumeCheckpoint to verify crash-safe persistence.
+    let mut net_bytes = BTreeMap::new();
+    net_bytes.insert(net_id.0, bytes_downloaded);
+    let cp = ResumeCheckpoint {
+        info_hash: meta.info_hash,
+        completed: scheduler.completed().clone(),
+        bytes_downloaded,
+        bytes_uploaded: 0,
+        bytes_by_network: net_bytes,
+    };
+    let resume_path = out_dir.join("session.resume");
+    cp.save_atomic(&resume_path).expect("failed to save resume checkpoint");
+    let reloaded = ResumeCheckpoint::load(&resume_path, &meta.info_hash, meta.piece_count())
+        .expect("failed to reload resume checkpoint");
+    assert_eq!(reloaded.completed.completed_count(), target_pieces);
+    println!(
+        "  Resume OK     : saved & reloaded {} ({}/{} pieces verified)",
+        resume_path.display(),
+        reloaded.completed.completed_count(),
+        meta.piece_count()
+    );
+
+    // Show the first real file inside Big Buck Bunny (`Big Buck Bunny.en.srt` = 140 bytes at offset 0)!
+    if meta.files[0].length <= 1024 {
+        let content = disk
+            .read_file_range(0, 0, meta.files[0].length)
+            .expect("failed to read first file");
+        println!("\n=== Verified File #0: {} ===", meta.files[0].path.join("/"));
+        println!("{}", String::from_utf8_lossy(&content));
     }
 }

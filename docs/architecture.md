@@ -1,6 +1,6 @@
 # ByTorrent Architecture
 
-> **Status:** M0–M5 Verified (On-Device + Live Multi-Network Swarm) · Production-Grade Tokio Architecture (M0–M12)  
+> **Status:** M0–M6 Verified (On-Device M1–M4 + Live Verified Download M6) · Tokio Architecture (M0–M12)  
 > **App Language:** Java 11 (Android XML Views + Material 3)  
 > **Engine Language:** Rust + **Tokio** (custom, platform-agnostic BitTorrent engine)  
 > **Native Bridge:** JNI (initial integration; swappable behind thin adapter if needed)  
@@ -338,8 +338,8 @@ A torrent client parses bytes from anonymous internet peers—treat the entire e
 | **M3** | Rust integration & JNI bridge | ✅ Done | Commit `671298f`. `bytorrent-android` `cdylib` (`cargo-ndk`, NDK `30.0.16248370`) passes live `NetworkHandle` IDs across JNI; R8 keep rule added. |
 | **M4** | Tokio transport, NDK network-bound sockets & NAT64 validation | ✅ Done | Portable `NetworkTransport` trait + `DefaultTransport` (2 tests passing); `AndroidTransport` (`android_setsocknetwork` + `android_getaddrinfofornetwork` with `-P 29`); matched Java dual public IPs + raw IPv4 `104.26.13.205:80` connected in `145 ms` over cellular ([testing-results.md](testing-results.md)). |
 | **M5** | Core BitTorrent protocol implementation | ✅ Done | 19/19 unit tests + clean Android `-P 29` build; live multi-network *Big Buck Bunny* announce (`577` seeders) & concurrent handshakes/bitfields/unchokes over **Wi-Fi + Ethernet** ([testing-results.md](testing-results.md)). |
-| **M6** | Piece scheduling, verification, storage & streaming foundation | ⏭ Next | Shared 16 KiB block state, priority-aware scheduler (rarest-first + **head/tail/sliding-window streaming** with seek preemption), random-access storage with path-traversal protection, SHA-1 verification, resume checkpoints, selective files, and `127.0.0.1` HTTP Range server (`206 Partial Content` + token). |
-| **M7** | Multi-network bandwidth aggregation | Pending | Adaptive Tokio multi-network scheduler, dynamic pipelining, stall/endgame stealing, failover recovery, hard cellular quotas & speed caps (simulator + device). |
+| **M6** | Piece scheduling, verification, storage & streaming foundation | ✅ Done | 32/32 unit tests + clean Android `-P 29` build; downloaded & SHA-1 verified 2 real *Big Buck Bunny* pieces (`524 KB`, `1.65 Mbps`), reloaded atomic `session.resume`, and verified `127.0.0.1` HTTP Range `206` server ([testing-results.md](testing-results.md)). |
+| **M7** | Multi-network bandwidth aggregation | ⏭ Next | Adaptive Tokio multi-network scheduler, dynamic pipelining, stall/endgame stealing, failover recovery, hard cellular quotas & speed caps (simulator + device). |
 | **M8** | DHT, PEX, magnet metadata & advanced protocol support | Pending | BEP-9 magnets, BEP-15 UDP trackers, BEP-5 DHT, BEP-11 PEX, upload/seeding controls (uTP / v2 / MSE later). |
 | **M9** | Background downloads, persistence & recovery | Pending | Foreground Service (`onTimeout` checkpointing) / transfer jobs, Room SQLite migrations, process-kill/reboot/low-storage recovery, file export. |
 | **M10** | Full UI, monitoring & user policies | Pending | 5-section Material 3 UI (Dashboard, Details, Network Monitor, Library, Settings), policies, schedules, and data-cost estimator. |
