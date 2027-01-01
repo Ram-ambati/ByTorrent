@@ -138,6 +138,35 @@ pub extern "system" fn Java_com_example_bytorrent_engine_NativeEngine_getDownloa
     to_java_string(&env, json)
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_example_bytorrent_engine_NativeEngine_probeM8(
+    mut env: JNIEnv,
+    _class: JClass,
+    magnet_uri: JString,
+    wifi_handle: jlong,
+    cell_handle: jlong,
+) -> jstring {
+    #[cfg(target_os = "android")]
+    {
+        let uri: String = match env.get_string(&magnet_uri) {
+            Ok(s) => s.into(),
+            Err(e) => return to_java_string(&env, format!("ERR: bad magnet URI: {e}")),
+        };
+        let report = m8_probe::run_probe(
+            uri,
+            wifi_handle.max(0) as u64,
+            cell_handle.max(0) as u64,
+        );
+        to_java_string(&env, report)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (&mut env, magnet_uri, wifi_handle, cell_handle);
+        to_java_string(&env, "ERR: Android only".to_string())
+    }
+}
+
 fn to_java_string(env: &JNIEnv, message: String) -> jstring {
     match env.new_string(message) {
         Ok(java_string) => java_string.into_raw(),
@@ -1008,5 +1037,444 @@ mod session {
             }
         }
         out
+    }
+}
+
+#[cfg(target_os = "android")]
+mod m8_probe {
+    use std::collections::HashSet;
+    use std::net::SocketAddr;
+    use std::time::{Duration, Instant};
+
+    use bytorrent_core::network::transport::{NetworkId, NetworkTransport};
+    use bytorrent_core::torrent::discovery::dht::{
+        KrpcMessage, KrpcQuery, KrpcResponse, NodeId, RoutingTable, DEFAULT_BOOTSTRAP_NODES,
+    };
+    use bytorrent_core::torrent::metadata::magnet::MagnetLink;
+    use bytorrent_core::torrent::metadata::metainfo::InfoHash;
+    use bytorrent_core::torrent::protocol::extended::{
+        ExtendedHandshake, MetadataAssembler, MetadataMessage, PexMessage, EXT_HANDSHAKE_ID,
+        LOCAL_UT_METADATA_ID, LOCAL_UT_PEX_ID,
+    };
+    use bytorrent_core::torrent::protocol::wire::{
+        perform_handshake, read_message, write_message, Handshake, PeerMessage,
+    };
+    use bytorrent_core::torrent::trackers::http::{AnnounceRequest, TrackerEvent};
+    use bytorrent_core::torrent::trackers::udp;
+    use tokio::time::timeout;
+
+    use crate::android::{connect_udp_bound, resolve_udp, AndroidTransport};
+
+    pub fn run_probe(magnet_uri: String, wifi_handle: u64, cell_handle: u64) -> String {
+        let rt = match tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+        {
+            Ok(r) => r,
+            Err(e) => return format!("ERR: Tokio runtime failed: {e}"),
+        };
+
+        rt.block_on(async move {
+            let mut lines = Vec::new();
+            let magnet = match MagnetLink::parse(&magnet_uri) {
+                Ok(m) => m,
+                Err(e) => return format!("ERR: Magnet parse failed: {e}"),
+            };
+            let peer_id = *b"-BT0001-00000000008A";
+            lines.push(format!("M8 Mobile Probe · {}", magnet.info_hash));
+            lines.push(format!("Wi-Fi handle={wifi_handle} · Cell handle={cell_handle}"));
+
+            let req = AnnounceRequest {
+                info_hash: magnet.info_hash,
+                peer_id,
+                port: 6881,
+                uploaded: 0,
+                downloaded: 0,
+                left: 0,
+                compact: true,
+                event: Some(TrackerEvent::Started),
+            };
+
+            let mut peers: Vec<(u64, SocketAddr)> = Vec::new();
+
+            // 1. BEP-15 UDP tracker bound to Wi-Fi and Cellular separately!
+            if let Some(udp_url) = magnet.trackers.iter().find(|t| t.starts_with("udp://")) {
+                for (label, handle) in [("Wi-Fi", wifi_handle), ("Cell", cell_handle)] {
+                    if handle == 0 {
+                        lines.push(format!("[UDP {label}] offline"));
+                        continue;
+                    }
+                    let t0 = Instant::now();
+                    match udp_announce_bound(handle, udp_url, &req).await {
+                        Ok((bound_addr, resp)) => {
+                            lines.push(format!(
+                                "[UDP {label} OK] {} ms · addr={bound_addr} · seed={:?} peers={}",
+                                t0.elapsed().as_millis(),
+                                resp.complete,
+                                resp.peers.len()
+                            ));
+                            for p in resp.peers {
+                                if !peers.iter().any(|(_, ep)| *ep == p) {
+                                    peers.push((handle, p));
+                                }
+                            }
+                        }
+                        Err(e) => lines.push(format!("[UDP {label} ERR] {e}")),
+                    }
+                }
+            }
+
+            // 2. BEP-5 DHT bound to Wi-Fi (2 rounds) and Cellular (bootstrap).
+            let local_id = NodeId(*b"ByTorrentAndrDHT0001");
+            for (label, handle, rounds) in [("Wi-Fi", wifi_handle, 3), ("Cell", cell_handle, 1)] {
+                if handle == 0 {
+                    lines.push(format!("[DHT {label}] offline"));
+                    continue;
+                }
+                let (queried, nodes, values, tokens, elapsed_ms, note) =
+                    dht_probe_bound(handle, local_id, magnet.info_hash, rounds).await;
+                lines.push(format!(
+                    "[DHT {label}] {elapsed_ms} ms · q={queried} nodes={nodes} val={values} tok={tokens}{note}"
+                ));
+            }
+
+            // 3. BEP-10 + BEP-9 ut_metadata + BEP-11 ut_pex over bound TCP.
+            let transport = std::sync::Arc::new(AndroidTransport);
+            let mut hs_ok = 0usize;
+            let mut conn_ok = 0usize;
+            let mut ext_ok = 0usize;
+            let mut pex_msgs = 0usize;
+            let mut pex_added = 0usize;
+            let mut bep9_line: Option<String> = None;
+            let mut last_tcp_err = String::new();
+
+            let mut set = tokio::task::JoinSet::new();
+            for (idx, (default_handle, peer_addr)) in peers.into_iter().take(80).enumerate() {
+                let handle = if wifi_handle != 0 && cell_handle != 0 {
+                    if idx % 2 == 0 { wifi_handle } else { cell_handle }
+                } else {
+                    default_handle
+                };
+                let ih = magnet.info_hash;
+                let trackers = magnet.trackers.clone();
+                let transport = std::sync::Arc::clone(&transport);
+                set.spawn(async move {
+                    let net = NetworkId(handle);
+                    let mut stream = match timeout(Duration::from_secs(3), transport.connect_tcp(net, peer_addr)).await {
+                        Ok(Ok(s)) => s,
+                        Ok(Err(e)) => return Err(format!("{peer_addr}: {e}")),
+                        Err(_) => return Err(format!("{peer_addr}: tcp timeout")),
+                    };
+                    let local_hs = Handshake::with_extensions(ih, peer_id, true);
+                    let rhs = match perform_handshake(&mut stream, &local_hs).await {
+                        Ok(h) => h,
+                        Err(e) => return Ok((true, false, false, 0usize, 0usize, None::<String>, Some(format!("hs:{e}")))),
+                    };
+                    if !rhs.supports_extensions() {
+                        return Ok((true, true, false, 0usize, 0usize, None::<String>, None));
+                    }
+                    let ext = ExtendedHandshake::local(None, Some(6881));
+                    if write_message(
+                        &mut stream,
+                        &PeerMessage::Extended {
+                            ext_id: EXT_HANDSHAKE_ID,
+                            payload: ext.encode(),
+                        },
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return Ok((true, true, true, 0usize, 0usize, None::<String>, None));
+                    }
+
+                    let mut asm: Option<MetadataAssembler> = None;
+                    let mut p_msgs = 0usize;
+                    let mut p_add = 0usize;
+                    let mut got_meta: Option<String> = None;
+                    let mut has_pex = false;
+                    let deadline = Instant::now() + Duration::from_secs(9);
+
+                    while Instant::now() < deadline {
+                        let msg = match timeout(Duration::from_secs(3), read_message(&mut stream)).await {
+                            Ok(Ok(m)) => m,
+                            _ => break,
+                        };
+                        match msg {
+                            PeerMessage::Extended { ext_id: 0, payload } => {
+                                if let Ok(h) = ExtendedHandshake::decode(&payload) {
+                                    has_pex = h.ut_pex_id().is_some();
+                                    if let (Some(ut_id), Some(size)) = (h.ut_metadata_id(), h.metadata_size) {
+                                        if let Ok(a) = MetadataAssembler::new(ih, size) {
+                                            let missing = a.missing_pieces();
+                                            asm = Some(a);
+                                            for p in missing {
+                                                let _ = write_message(
+                                                    &mut stream,
+                                                    &PeerMessage::Extended {
+                                                        ext_id: ut_id,
+                                                        payload: MetadataMessage::Request { piece: p }.encode(),
+                                                    },
+                                                )
+                                                .await;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            PeerMessage::Extended { ext_id, payload } if ext_id == LOCAL_UT_METADATA_ID => {
+                                if let Ok(MetadataMessage::Data { piece, total_size, data }) =
+                                    MetadataMessage::decode(&payload)
+                                {
+                                    if let Some(a) = asm.as_mut() {
+                                        if matches!(a.add_piece(piece, total_size, &data), Ok(true)) {
+                                            if let Ok(meta) = a.finalize(None, &trackers) {
+                                                got_meta = Some(format!(
+                                                    "[BEP-9 OK] {peer_addr} -> '{}' ({} B, {} pcs)",
+                                                    meta.name,
+                                                    meta.total_length,
+                                                    meta.piece_count()
+                                                ));
+                                                if !has_pex {
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            PeerMessage::Extended { ext_id, payload } if ext_id == LOCAL_UT_PEX_ID => {
+                                if let Ok(pex) = PexMessage::decode(&payload) {
+                                    p_msgs += 1;
+                                    p_add += pex.added.len();
+                                    if got_meta.is_some() {
+                                        break;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Ok::<_, String>((true, true, true, p_msgs, p_add, got_meta, None))
+                });
+            }
+
+            while let Some(res) = set.join_next().await {
+                match res {
+                    Ok(Ok((dc, dh, de, pm, pa, meta, note))) => {
+                        if dc {
+                            conn_ok += 1;
+                        }
+                        if dh {
+                            hs_ok += 1;
+                        }
+                        if de {
+                            ext_ok += 1;
+                        }
+                        pex_msgs += pm;
+                        pex_added += pa;
+                        if bep9_line.is_none() {
+                            bep9_line = meta;
+                        }
+                        if let Some(n) = note {
+                            last_tcp_err = n;
+                        }
+                    }
+                    Ok(Err(e)) => last_tcp_err = e,
+                    Err(_) => {}
+                }
+            }
+
+            if let Some(m) = bep9_line {
+                lines.push(m);
+            } else {
+                lines.push(format!(
+                    "[BEP-9] no metadata (tcp={conn_ok} hs={hs_ok} ext={ext_ok} err={last_tcp_err})"
+                ));
+            }
+            lines.push(format!("[BEP-11 PEX] msgs={pex_msgs} added={pex_added} (tcp={conn_ok} hs={hs_ok})"));
+            lines.join("\n")
+        })
+    }
+
+    async fn udp_announce_bound(
+        net_handle: u64,
+        tracker_url: &str,
+        req: &AnnounceRequest,
+    ) -> Result<(SocketAddr, bytorrent_core::torrent::trackers::http::AnnounceResponse), String> {
+        let url = udp::parse_udp_url(tracker_url).map_err(|e| e.to_string())?;
+        let addrs = timeout(Duration::from_secs(4), resolve_udp(net_handle, &url.host, url.port))
+            .await
+            .map_err(|_| "DNS timeout".to_string())?
+            .map_err(|e| e.to_string())?;
+
+        let mut last_err = "no DNS addresses".to_string();
+        for addr in addrs {
+            let sock = match connect_udp_bound(net_handle, addr).await {
+                Ok(s) => s,
+                Err(e) => {
+                    last_err = format!("bind/connect {addr}: {e}");
+                    continue;
+                }
+            };
+            let mut buf = vec![0u8; 4096];
+            let conn_tx = udp::next_transaction_id();
+            let conn_pkt = udp::encode_connect_request(conn_tx);
+            if sock.send(&conn_pkt).await.is_err() {
+                last_err = format!("send connect {addr} failed");
+                continue;
+            }
+            let n1 = match timeout(Duration::from_secs(3), sock.recv(&mut buf)).await {
+                Ok(Ok(n)) => n,
+                Ok(Err(e)) => {
+                    last_err = format!("recv connect {addr}: {e}");
+                    continue;
+                }
+                Err(_) => {
+                    last_err = format!("recv connect {addr} timeout");
+                    continue;
+                }
+            };
+            let conn_id = match udp::decode_connect_response(&buf[..n1], conn_tx) {
+                Ok(id) => id,
+                Err(e) => {
+                    last_err = e.to_string();
+                    continue;
+                }
+            };
+            let ann_tx = udp::next_transaction_id();
+            let key = udp::next_transaction_id();
+            let ann_pkt = udp::encode_announce_request(conn_id, ann_tx, req, key);
+            if sock.send(&ann_pkt).await.is_err() {
+                last_err = format!("send announce {addr} failed");
+                continue;
+            }
+            let n2 = match timeout(Duration::from_secs(3), sock.recv(&mut buf)).await {
+                Ok(Ok(n)) => n,
+                Ok(Err(e)) => {
+                    last_err = format!("recv announce {addr}: {e}");
+                    continue;
+                }
+                Err(_) => {
+                    last_err = format!("recv announce {addr} timeout");
+                    continue;
+                }
+            };
+            match udp::decode_announce_response(&buf[..n2], ann_tx) {
+                Ok(resp) => return Ok((addr, resp)),
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        Err(last_err)
+    }
+
+    async fn dht_probe_bound(
+        net_handle: u64,
+        local_id: NodeId,
+        info_hash: InfoHash,
+        rounds: usize,
+    ) -> (usize, usize, usize, usize, u128, String) {
+        let t0 = Instant::now();
+        let target_id = NodeId(*info_hash.as_bytes());
+        let mut table = RoutingTable::new(local_id);
+        let mut queried: HashSet<SocketAddr> = HashSet::new();
+        let mut frontier: Vec<SocketAddr> = Vec::new();
+        let mut values = 0usize;
+        let mut tokens = 0usize;
+        let mut last_err = String::new();
+
+        for b in DEFAULT_BOOTSTRAP_NODES {
+            if let Some((host, port_s)) = b.rsplit_once(':') {
+                if let Ok(port) = port_s.parse::<u16>() {
+                    if let Ok(Ok(addrs)) = timeout(Duration::from_secs(3), resolve_udp(net_handle, host, port)).await {
+                        if let Some(a) = addrs.into_iter().next() {
+                            frontier.push(a);
+                        }
+                    }
+                }
+            }
+        }
+
+        for r in 1..=rounds {
+            let batch: Vec<SocketAddr> = frontier
+                .iter()
+                .copied()
+                .filter(|a| queried.insert(*a))
+                .take(10)
+                .collect();
+            if batch.is_empty() {
+                break;
+            }
+            let mut set = tokio::task::JoinSet::new();
+            for (i, addr) in batch.into_iter().enumerate() {
+                let tx = format!("a{r}{i:x}").into_bytes();
+                set.spawn(async move {
+                    let res = dht_get_peers_bound(net_handle, addr, local_id, info_hash, &tx).await;
+                    (addr, res)
+                });
+            }
+            let now = Instant::now();
+            while let Some(j) = set.join_next().await {
+                match j {
+                    Ok((_, Ok(resp))) => {
+                        if resp.token.is_some() {
+                            tokens += 1;
+                        }
+                        values += resp.values.len();
+                        for n in resp.nodes {
+                            table.upsert(n, now);
+                        }
+                    }
+                    Ok((_, Err(e))) => last_err = e,
+                    Err(_) => {}
+                }
+            }
+            if values > 0 {
+                break;
+            }
+            frontier = table
+                .closest_nodes(&target_id, 20)
+                .into_iter()
+                .map(|n| n.addr)
+                .filter(|a| !queried.contains(a))
+                .collect();
+        }
+
+        let note = if table.is_empty() && values == 0 && !last_err.is_empty() {
+            format!(" ({last_err})")
+        } else {
+            String::new()
+        };
+        (queried.len(), table.len(), values, tokens, t0.elapsed().as_millis(), note)
+    }
+
+    async fn dht_get_peers_bound(
+        net_handle: u64,
+        addr: SocketAddr,
+        local_id: NodeId,
+        info_hash: InfoHash,
+        tx_id: &[u8],
+    ) -> Result<KrpcResponse, String> {
+        let sock = connect_udp_bound(net_handle, addr)
+            .await
+            .map_err(|e| format!("{addr}: {e}"))?;
+        let msg = KrpcMessage::Query {
+            transaction_id: tx_id.to_vec(),
+            query: KrpcQuery::GetPeers {
+                id: local_id,
+                info_hash,
+            },
+        };
+        sock.send(&msg.encode()).await.map_err(|e| e.to_string())?;
+        let mut buf = vec![0u8; 4096];
+        let n = timeout(Duration::from_secs(2), sock.recv(&mut buf))
+            .await
+            .map_err(|_| format!("{addr}: timeout"))?
+            .map_err(|e| format!("{addr}: {e}"))?;
+        match KrpcMessage::decode(&buf[..n]).map_err(|e| e.to_string())? {
+            KrpcMessage::Response { response, .. } => Ok(response),
+            KrpcMessage::Error { code, message, .. } => Err(format!("DHT err {code}: {message}")),
+            KrpcMessage::Query { .. } => Err("unexpected query".to_string()),
+        }
     }
 }

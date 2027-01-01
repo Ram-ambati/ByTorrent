@@ -18,6 +18,7 @@
     <string name="quota_2mb">2 MB</string>
     <string name="action_start_download">Start Download</string>
     <string name="action_stop_download">Stop Download</string>
+    <string name="action_probe_m8">Test M8 (Magnet · UDP · DHT · PEX)</string>
     <string name="label_live_activity">Live Activity</string>
     <string name="activity_empty">Tap Start Download to combine Wi-Fi &amp; Cellular in real time.</string>
     <string name="state_waiting">Waiting</string>

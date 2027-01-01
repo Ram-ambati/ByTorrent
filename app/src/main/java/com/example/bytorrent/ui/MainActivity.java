@@ -41,6 +41,11 @@ public class MainActivity extends AppCompatActivity {
     private static final String TAG = "ByTorrentUI";
     private static final String TRACKER_URL = "http://tracker.opentrackr.org:1337/announce";
     private static final String SAMPLE_ASSET = "big-buck-bunny.torrent";
+    private static final String SAMPLE_MAGNET =
+            "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c"
+                    + "&dn=Big+Buck+Bunny"
+                    + "&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce"
+                    + "&tr=http%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce";
     private static final int SAMPLE_PIECES = 16; // ~4.00 MB verified download
     private static final long POLL_INTERVAL_MS = 250L;
 
@@ -73,6 +78,7 @@ public class MainActivity extends AppCompatActivity {
     private MaterialButtonToggleGroup modeToggle;
     private MaterialButtonToggleGroup quotaToggle;
     private MaterialButton actionButton;
+    private MaterialButton probeM8Button;
     private TextView activityLog;
 
     private final Runnable pollTask = new Runnable() {
@@ -111,6 +117,8 @@ public class MainActivity extends AppCompatActivity {
                 startSession();
             }
         });
+
+        probeM8Button.setOnClickListener(v -> runM8Probe());
     }
 
     private void applyEdgeToEdgePadding() {
@@ -152,6 +160,7 @@ public class MainActivity extends AppCompatActivity {
         modeToggle = findViewById(R.id.mode_toggle);
         quotaToggle = findViewById(R.id.quota_toggle);
         actionButton = findViewById(R.id.btn_action);
+        probeM8Button = findViewById(R.id.btn_probe_m8);
         activityLog = findViewById(R.id.activity_log);
     }
 
@@ -206,6 +215,29 @@ public class MainActivity extends AppCompatActivity {
         NativeEngine.stopMultiDownload();
         actionButton.setEnabled(false);
         statusBadge.setText("STOPPING");
+    }
+
+    private void runM8Probe() {
+        long wifiHandle = currentHandle(networkMonitor.getWifiNetwork());
+        long cellHandle = currentHandle(networkMonitor.getCellNetwork());
+        probeM8Button.setEnabled(false);
+        actionButton.setEnabled(false);
+        statusBadge.setText("M8 PROBE");
+        statusBadge.setTextColor(ContextCompat.getColor(this, R.color.bt_cell));
+        activityLog.setText("Running live M8 probe on device...\n"
+                + "Wi-Fi handle=" + wifiHandle + " · Cell handle=" + cellHandle);
+
+        new Thread(() -> {
+            String report = NativeEngine.probeM8(SAMPLE_MAGNET, wifiHandle, cellHandle);
+            Log.i("ByTorrentM8", report);
+            runOnUiThread(() -> {
+                activityLog.setText(report);
+                statusBadge.setText("M8 DONE");
+                statusBadge.setTextColor(ContextCompat.getColor(this, R.color.bt_wifi));
+                probeM8Button.setEnabled(true);
+                actionButton.setEnabled(true);
+            });
+        }, "m8-probe-thread").start();
     }
 
     private void setControlsEnabled(boolean enabled) {

@@ -427,13 +427,26 @@
             android:id="@+id/btn_action"
             android:layout_width="match_parent"
             android:layout_height="56dp"
-            android:layout_marginBottom="16dp"
+            android:layout_marginBottom="10dp"
             android:text="@string/action_start_download"
             android:textColor="@color/bt_text_primary"
             android:textSize="15sp"
             android:textStyle="bold"
             app:backgroundTint="@color/bt_accent"
             app:cornerRadius="16dp" />
+
+        <!-- M8 Live Probe Button -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_probe_m8"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginBottom="16dp"
+            android:text="@string/action_probe_m8"
+            android:textColor="@color/bt_cell"
+            android:textSize="13sp"
+            app:cornerRadius="14dp"
+            app:strokeColor="@color/bt_stroke" />
 
         <!-- Live Activity Feed -->
         <com.google.android.material.card.MaterialCardView

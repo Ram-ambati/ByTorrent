@@ -39,4 +39,10 @@ public class NativeEngine {
 
     /** Returns a compact JSON snapshot of engine-measured speeds, shares, RTT, and piece events. */
     public static native String getDownloadSnapshot();
+
+    /**
+     * Runs a live on-device M8 probe over bound Wi-Fi & Cellular handles:
+     * Magnet parsing, BEP-15 UDP tracker, BEP-5 multi-hop DHT, BEP-10/9 metadata SHA-1, and BEP-11 PEX.
+     */
+    public static native String probeM8(String magnetUri, long wifiHandle, long cellHandle);
 }

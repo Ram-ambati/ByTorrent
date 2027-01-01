@@ -110,8 +110,55 @@ impl NetworkTransport for AndroidTransport {
     }
 }
 
-/// Synchronous wrapper around `android_getaddrinfofornetwork`.
+/// Resolves `host:port` for UDP (`SOCK_DGRAM`) strictly through `net_handle`.
+pub async fn resolve_udp(net_handle: u64, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    if net_handle == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::NotConnected,
+            "Network handle is 0 (network unavailable)",
+        ));
+    }
+    let host = host.to_owned();
+    tokio::task::spawn_blocking(move || resolve_blocking_with_type(net_handle, &host, port, libc::SOCK_DGRAM))
+        .await
+        .map_err(|err| io::Error::new(io::ErrorKind::Other, format!("UDP DNS task failed: {err}")))?
+}
+
+/// Opens a connected Tokio `UdpSocket` bound strictly to `net_handle` via `android_setsocknetwork`.
+pub async fn connect_udp_bound(net_handle: u64, target: SocketAddr) -> io::Result<tokio::net::UdpSocket> {
+    if net_handle == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::NotConnected,
+            "Network handle is 0 (network unavailable)",
+        ));
+    }
+    let bind_addr: SocketAddr = match target {
+        SocketAddr::V4(_) => "0.0.0.0:0".parse().unwrap(),
+        SocketAddr::V6(_) => "[::]:0".parse().unwrap(),
+    };
+    let sock = tokio::net::UdpSocket::bind(bind_addr).await?;
+    let fd = sock.as_raw_fd();
+    // Safety: `fd` is owned and open for the lifetime of `sock`.
+    let rc = unsafe { android_setsocknetwork(net_handle, fd) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    sock.connect(target).await?;
+    Ok(sock)
+}
+
+/// Synchronous wrapper around `android_getaddrinfofornetwork` (TCP default).
 fn resolve_blocking(net_handle: u64, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    resolve_blocking_with_type(net_handle, host, port, libc::SOCK_STREAM)
+}
+
+/// Synchronous wrapper around `android_getaddrinfofornetwork` with explicit socket type.
+fn resolve_blocking_with_type(
+    net_handle: u64,
+    host: &str,
+    port: u16,
+    socktype: c_int,
+) -> io::Result<Vec<SocketAddr>> {
     let c_host = CString::new(host)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Host contains NUL byte"))?;
     let c_port = CString::new(port.to_string())
@@ -119,11 +166,10 @@ fn resolve_blocking(net_handle: u64, host: &str, port: u16) -> io::Result<Vec<So
 
     // Zero-initialize hints:
     // - `AF_UNSPEC` allows IPv4 OR IPv6 (essential for IPv6-only NAT64 cellular!).
-    // - `SOCK_STREAM` asks for TCP endpoints.
-    // - No `AI_NUMERICHOST` flag so we can test NAT64 synthesis on raw IPv4 literals in Step 4.
+    // - No `AI_NUMERICHOST` flag so NAT64 synthesis works when needed.
     let mut hints: addrinfo = unsafe { std::mem::zeroed() };
     hints.ai_family = libc::AF_UNSPEC;
-    hints.ai_socktype = libc::SOCK_STREAM;
+    hints.ai_socktype = socktype;
 
     let mut raw_res: *mut addrinfo = ptr::null_mut();
     let rc = unsafe {

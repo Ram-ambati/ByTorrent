@@ -17,7 +17,7 @@
 | **M5** | Core BitTorrent v1 protocol (bencode, metainfo, HTTP tracker, peer wire) | Passed (19 unit tests + live multi-network swarm) | `efa01f3` | 2027-01-01 |
 | **M6** | Piece scheduler, SHA-1 verification, storage, resume & HTTP Range server | Passed (32 unit tests + live SHA-1 download) | `687166e` | 2027-01-01 |
 | **M7** | Adaptive multi-network bandwidth aggregation, self-healing failover & live Android UI | Passed (39 unit tests + Windows & Android 5-event torture test) | `8ca75d6` | 2027-01-01 |
-| **M8** | Magnet URI, BEP-10/9/11 extensions, BEP-15 UDP trackers, BEP-5 multi-hop DHT & seeding policy | Passed (55 unit tests + live internet probe) | *(pending commit)* | 2027-01-01 |
+| **M8** | Magnet URI, BEP-10/9/11 extensions, BEP-15 UDP trackers, BEP-5 multi-hop DHT & seeding policy | Passed (55 unit tests + live desktop & **Android** probe) | `ab6857e` *(+ mobile follow-up)* | 2027-01-01 |
 
 > Screenshots referenced during verification were stored locally in gitignored `temp/` (`temp/screenshot.jpeg` and `temp/m2_screenshot.jpeg`) and are intentionally excluded from version control.
 
@@ -301,6 +301,23 @@ Started from a bare *Big Buck Bunny* `magnet:?` URI (`info_hash = dd8255ecdc7ca5
 | `162.35.188.168:6881` | `qBittorrent/5.3.0` | `1 msg`, **`+3 peers`** |
 | `146.70.123.114:55215` | `qBittorrent/5.1.0` | `1 msg`, **`+2 peers`** |
 
+#### Android On-Device Live Probe (`fb1ce7242459`, `NativeEngine.probeM8`)
+Wired bound UDP (`android_setsocknetwork` on `SOCK_DGRAM` + `AF_UNSPEC` DNS) into `bytorrent-android/src/android/mod.rs` and added the **`Test M8 (Magnet · UDP · DHT · PEX)`** button in `MainActivity.java`.
+
+- **Run 1 (Hotspot Wi-Fi `handle=3022767706125` + Cellular `handle=3018472738829`, both IPv6 NAT64):**
+  - `[UDP Wi-Fi OK]` `653 ms` · `[64:ff9b::5d9e:d55c]:1337` · `seed=570`, `peers=200`
+  - `[UDP Cell OK]` `473 ms` · `[64:ff9b::5d9e:d55c]:1337` · `seed=571`, `peers=200`
+  - `[DHT Wi-Fi]` `6644 ms` · `q=13`, `nodes=11`, `tok=6`
+  - `[DHT Cell]` `2208 ms` · `q=2`, `nodes=3`, `tok=0`
+  - Initial 28-peer single-handle batch returned `hs_ok=0` → increased to 80 peers alternating Wi-Fi & Cellular with TCP/handshake diagnostics.
+- **Run 2 (Unmetered Wi-Fi IPv4 `handle=3039947575309` + Cellular NAT64 `handle=3018472738829`):**
+  - `[UDP Wi-Fi OK]` `550 ms` · **`93.158.213.92:1337`** (IPv4) · `seed=575`, `peers=200`
+  - `[UDP Cell OK]` `412 ms` · **`[64:ff9b::5d9e:d55c]:1337`** (IPv6 NAT64) · `seed=576`, `peers=200`
+  - `[DHT Wi-Fi]` `4354 ms` · `q=17`, `nodes=15`, `tok=9`
+  - `[DHT Cell]` `2153 ms` · `q=2`, `nodes=8`, `tok=0`
+  - **`[BEP-9 OK]`** `185.98.168.84:36147` → **`'Big Buck Bunny'` (`276,445,467 B`, `1055 pcs`)**
+  - **`[BEP-11 PEX]`** **`msgs=7`, `added=19`** (`tcp=15`, `hs=7`)
+
 ---
 
 ## Remaining Untested Edge Cases (Carry Forward)
@@ -309,8 +326,9 @@ These scenarios are not yet recorded as tested and should be checked during upco
 
 - [x] **Mid-transfer disconnect recovery (M7):** Verified on Windows (`early eof` released 3 blocks) and Android (5-event Wi-Fi + Cellular drop/restore torture test, `4,194,304 / 4,194,304 B` exact).
 - [x] **Sustained parallel multi-MB transfer (M7):** Verified across 16 pieces (`4 MB`) on both Windows (`55.9% / 44.1%`, `1.43 Mbps`) and Android (`41.8% / 58.2%` baseline, `57.8% / 42.2%` torture test).
-- [x] **Multi-hop DHT & live `ut_pex` (M8):** Verified live (`15` DHT nodes, `6` tokens, `values=1`; `4` `ut_pex` messages adding `10` peers; BEP-9 metadata SHA-1 OK).
-- [ ] **Android per-network UDP socket binding & mobile magnet UI (M9/M10):** Bind `udp://` tracker & DHT sockets via `android_setsocknetwork` and expose magnet input in the Android app.
+- [x] **Multi-hop DHT & live `ut_pex` (M8):** Verified live on both desktop (`15` DHT nodes, `6` tokens, `values=1`; `4` `ut_pex` msgs, `+10` peers) and **Android (`fb1ce7242459`)** (`15` Wi-Fi + `8` Cell DHT nodes; `7` `ut_pex` msgs, `+19` peers; BEP-9 SHA-1 OK).
+- [x] **Android per-network UDP socket binding (M8):** Verified live on both IPv4 Wi-Fi (`93.158.213.92:1337`) and IPv6 NAT64 Cellular/hotspot (`[64:ff9b::5d9e:d55c]:1337`).
+- [ ] **Mobile magnet input UI (M10):** Replace hardcoded sample magnet probe with a user-editable magnet URI input/import flow.
 - [ ] **Cellular quota hard-stop UI run (M7/M8 follow-up):** Run the `1 MB` and `2 MB` quota toggle presets end-to-end on device to confirm live cutoff UI state.
 - [ ] **Single-network toggle tests (M2/M4 follow-up):** Verify `Wi-Fi` and `Cellular` single-mode toggles end-to-end with the opposite radio disabled.
 - [ ] **R8 release-build JNI test (M11):** Confirm `NativeEngine` works when release minification/shrinking runs.
