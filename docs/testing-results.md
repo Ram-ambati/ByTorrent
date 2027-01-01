@@ -16,7 +16,8 @@
 | **M4** | Tokio transport, NDK multinetwork binding & NAT64 IPv4-literal test | Passed (Android + Windows) | `026fbd7` | 2027-01-01 |
 | **M5** | Core BitTorrent v1 protocol (bencode, metainfo, HTTP tracker, peer wire) | Passed (19 unit tests + live multi-network swarm) | `efa01f3` | 2027-01-01 |
 | **M6** | Piece scheduler, SHA-1 verification, storage, resume & HTTP Range server | Passed (32 unit tests + live SHA-1 download) | `687166e` | 2027-01-01 |
-| **M7** | Adaptive multi-network bandwidth aggregation, self-healing failover & live Android UI | Passed (39 unit tests + Windows & Android 5-event torture test) | *(pending commit)* | 2027-01-01 |
+| **M7** | Adaptive multi-network bandwidth aggregation, self-healing failover & live Android UI | Passed (39 unit tests + Windows & Android 5-event torture test) | `8ca75d6` | 2027-01-01 |
+| **M8** | Magnet URI, BEP-10/9/11 extensions, BEP-15 UDP trackers, BEP-5 multi-hop DHT & seeding policy | Passed (55 unit tests + live internet probe) | *(pending commit)* | 2027-01-01 |
 
 > Screenshots referenced during verification were stored locally in gitignored `temp/` (`temp/screenshot.jpeg` and `temp/m2_screenshot.jpeg`) and are intentionally excluded from version control.
 
@@ -258,12 +259,58 @@ Toggled both radios repeatedly while downloading 16 pieces (`4,194,304 B`) on `f
 
 ---
 
+## M8 — Magnets, Extensions (BEP-10/9/11), UDP Trackers (BEP-15), DHT (BEP-5) & Upload Controls
+
+### Components Implemented
+- **Magnet URI parser (`bytorrent-core/src/torrent/metadata/magnet.rs`):** 40-char hex and 32-char Base32 `xt=urn:btih:`, percent-decoded `dn`, deduplicated `tr`, `x.pe` peer hints, and canonical `to_uri()`.
+- **BEP-10 / BEP-9 / BEP-11 (`bytorrent-core/src/torrent/protocol/wire.rs`, `extended.rs`):** `Handshake::with_extensions`, `PeerMessage::Port(u16)` (ID `9`), `PeerMessage::Extended` (ID `20`), `ExtendedHandshake`, `MetadataMessage`, `MetadataAssembler` (16 KiB pieces, 16 MiB cap, SHA-1 verified against magnet `InfoHash`), and `PexMessage` (compact IPv4/IPv6).
+- **BEP-15 UDP tracker client (`bytorrent-core/src/torrent/trackers/udp.rs`):** Binary `connect` + `announce`, `transaction_id` validation, compact peer length checks, and exponential backoff retries.
+- **BEP-5 Kademlia DHT (`bytorrent-core/src/torrent/discovery/dht.rs`):** 160-bit `NodeId` XOR distance & bucket indexing, 26-byte compact node codec, bounded `RoutingTable` (`k = 8`), KRPC codec (`ping`, `find_node`, `get_peers`, `announce_peer`), and async `query_get_peers`.
+- **Upload & seeding controls (`bytorrent-core/src/torrent/upload/seeder.rs`):** `SeedingPolicy` (`Disabled`, `Limited` ratio/speed caps, `Unlimited`; **cellular seeding OFF by default**), deterministic token-bucket `UploadRateLimiter`, `ChokeManager` (top uploaders + 30 s optimistic rotation), and bounds-checked `serve_block_request`.
+- **Live probe CLI (`bytorrent-cli m8-probe`):** Exercises magnet parsing, UDP/HTTP announce, 3-round iterative DHT lookup, and concurrent BEP-10/9/11 peer probing.
+
+*(Zero new external crate dependencies added — `bytorrent-core` remains strictly `tokio` + `sha1`.)*
+
+### Unit Tests & Android Build
+- `cargo test -p bytorrent-core`: **55 passed, 0 failed, 0 ignored** in `0.03 s` (up from 39; includes magnet hex/Base32, BEP-10/9/11, loopback UDP tracker, Kademlia routing/KRPC + loopback `get_peers`, cellular seeding policy, token bucket, and tit-for-tat choking).
+- `cargo ndk -t arm64-v8a -P 29 -o app\src\main\jniLibs build --release -p bytorrent-android`: **0 errors, 0 warnings** (`5.14 s`).
+
+### Live Internet Verification (`bytorrent-cli m8-probe`)
+Started from a bare *Big Buck Bunny* `magnet:?` URI (`info_hash = dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c`, no `.torrent` file):
+
+#### Initial Single-Hop Run
+- **UDP tracker (BEP-15):** `udp://tracker.opentrackr.org:1337/announce` (`298 ms`) → `seeders=574`, `leechers=149`, `peers=200`.
+- **HTTP tracker:** `http://tracker.opentrackr.org:1337/announce` (`287 ms`) → `seeders=574`, `leechers=149`, `peers=50`.
+- **DHT bootstrap:** `router.bittorrent.com:6881` (`52.72.45.48:6881`, `235 ms`) → `nodes=8`.
+- **BEP-9 metadata fetch:** `193.181.35.214:52083` (`qBittorrent/5.1.4`, `ut_metadata=Some(2)`, `meta_size=21307`) → **`[BEP-9 SHA-1 OK]`** `'Big Buck Bunny'` (`276,445,467 B`, `1055` pieces, `3` files).
+
+#### Deeper Concurrent Run (Multi-Hop DHT + Live `ut_pex`, `10.25 s` total)
+- **UDP tracker (BEP-15):** `305 ms` → `seeders=571`, `leechers=151`, `peers=200`.
+- **HTTP tracker:** `282 ms` → `seeders=571`, `leechers=151`, `peers=50`.
+- **Multi-hop BEP-5 DHT (3 rounds, `15` nodes queried in `4,253 ms`):**
+  - Round 1: `replies=2`, `+nodes=16`, `+values=0`, `table=9`, `tokens=0`
+  - Round 2: `replies=5`, `+nodes=4`, `+values=0`, `table=13`, `tokens=5`
+  - Round 3: `replies=1`, `+nodes=0`, **`+values=1`**, `table=13`, **`tokens=6`**
+- **BEP-9 `ut_metadata` + BEP-10:** `4/4` peers completed extended handshake; **`[BEP-9 SHA-1 OK]`** from `116.117.53.64:49200` (`qBittorrent/5.3.1`) — `'Big Buck Bunny'` (`276,445,467 B`, `1055` pieces, `3` files).
+- **Live BEP-11 `ut_pex` received (`4` msgs, `+10` peers added):**
+
+| Peer | Client | PEX Received |
+|---|---|---|
+| `116.117.53.64:49200` | `qBittorrent/5.3.1` | `1 msg`, **`+4 peers`** |
+| `198.16.167.218:51413` | `qBittorrent/5.2.3` | `1 msg`, **`+1 peer`** |
+| `162.35.188.168:6881` | `qBittorrent/5.3.0` | `1 msg`, **`+3 peers`** |
+| `146.70.123.114:55215` | `qBittorrent/5.1.0` | `1 msg`, **`+2 peers`** |
+
+---
+
 ## Remaining Untested Edge Cases (Carry Forward)
 
 These scenarios are not yet recorded as tested and should be checked during upcoming milestones:
 
 - [x] **Mid-transfer disconnect recovery (M7):** Verified on Windows (`early eof` released 3 blocks) and Android (5-event Wi-Fi + Cellular drop/restore torture test, `4,194,304 / 4,194,304 B` exact).
 - [x] **Sustained parallel multi-MB transfer (M7):** Verified across 16 pieces (`4 MB`) on both Windows (`55.9% / 44.1%`, `1.43 Mbps`) and Android (`41.8% / 58.2%` baseline, `57.8% / 42.2%` torture test).
+- [x] **Multi-hop DHT & live `ut_pex` (M8):** Verified live (`15` DHT nodes, `6` tokens, `values=1`; `4` `ut_pex` messages adding `10` peers; BEP-9 metadata SHA-1 OK).
+- [ ] **Android per-network UDP socket binding & mobile magnet UI (M9/M10):** Bind `udp://` tracker & DHT sockets via `android_setsocknetwork` and expose magnet input in the Android app.
 - [ ] **Cellular quota hard-stop UI run (M7/M8 follow-up):** Run the `1 MB` and `2 MB` quota toggle presets end-to-end on device to confirm live cutoff UI state.
 - [ ] **Single-network toggle tests (M2/M4 follow-up):** Verify `Wi-Fi` and `Cellular` single-mode toggles end-to-end with the opposite radio disabled.
 - [ ] **R8 release-build JNI test (M11):** Confirm `NativeEngine` works when release minification/shrinking runs.

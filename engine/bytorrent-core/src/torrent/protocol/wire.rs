@@ -51,6 +51,29 @@ impl Handshake {
         }
     }
 
+    /// Creates a handshake advertising BEP-10 extension protocol (`reserved[5] |= 0x10`)
+    /// and optionally BEP-5 DHT (`reserved[7] |= 0x01`).
+    pub fn with_extensions(info_hash: InfoHash, peer_id: [u8; 20], enable_dht: bool) -> Self {
+        let mut reserved = [0u8; 8];
+        reserved[5] |= 0x10; // BEP-10 Extended Messaging
+        if enable_dht {
+            reserved[7] |= 0x01; // BEP-5 DHT
+        }
+        Self {
+            reserved,
+            info_hash,
+            peer_id,
+        }
+    }
+
+    pub fn supports_extensions(&self) -> bool {
+        (self.reserved[5] & 0x10) != 0
+    }
+
+    pub fn supports_dht(&self) -> bool {
+        (self.reserved[7] & 0x01) != 0
+    }
+
     pub fn encode(&self) -> [u8; HANDSHAKE_LEN] {
         let mut buf = [0u8; HANDSHAKE_LEN];
         buf[0] = PROTOCOL_STRING.len() as u8; // 19
@@ -118,6 +141,10 @@ pub enum PeerMessage {
     },
     /// ID 8 — cancels a previously sent block request (used in endgame / stealing).
     Cancel { index: u32, begin: u32, length: u32 },
+    /// ID 9 — BEP-5 DHT listening port advertised by the peer.
+    Port(u16),
+    /// ID 20 — BEP-10 extension protocol message (`ext_id = 0` is handshake).
+    Extended { ext_id: u8, payload: Vec<u8> },
 }
 
 impl PeerMessage {
@@ -187,6 +214,24 @@ impl PeerMessage {
                 }
                 push_request_like(&mut out, 8, *index, *begin, *length);
             }
+            PeerMessage::Port(port) => {
+                out.extend_from_slice(&3u32.to_be_bytes());
+                out.push(9);
+                out.extend_from_slice(&port.to_be_bytes());
+            }
+            PeerMessage::Extended { ext_id, payload } => {
+                let len = u32::try_from(payload.len())
+                    .ok()
+                    .and_then(|n| n.checked_add(2))
+                    .ok_or(WireError::MessageTooLarge(u32::MAX))?;
+                if len > MAX_MESSAGE_LEN {
+                    return Err(WireError::MessageTooLarge(len));
+                }
+                out.extend_from_slice(&len.to_be_bytes());
+                out.push(20);
+                out.push(*ext_id);
+                out.extend_from_slice(payload);
+            }
         }
         Ok(out)
     }
@@ -245,6 +290,32 @@ impl PeerMessage {
                     index,
                     begin,
                     length,
+                })
+            }
+            9 => {
+                if payload.len() != 2 {
+                    return Err(WireError::InvalidPayloadLength {
+                        id,
+                        expected: "2",
+                        actual: payload.len(),
+                    });
+                }
+                Ok(PeerMessage::Port(u16::from_be_bytes([
+                    payload[0],
+                    payload[1],
+                ])))
+            }
+            20 => {
+                if payload.is_empty() {
+                    return Err(WireError::InvalidPayloadLength {
+                        id,
+                        expected: ">= 1",
+                        actual: 0,
+                    });
+                }
+                Ok(PeerMessage::Extended {
+                    ext_id: payload[0],
+                    payload: payload[1..].to_vec(),
                 })
             }
             other => Err(WireError::UnknownMessageId(other)),
@@ -487,6 +558,11 @@ mod tests {
                 begin: 16_384,
                 length: STANDARD_BLOCK_LEN,
             },
+            PeerMessage::Port(6881),
+            PeerMessage::Extended {
+                ext_id: 0,
+                payload: b"d1:mde".to_vec(),
+            },
         ];
 
         let (mut tx, mut rx) = tokio::io::duplex(64 * 1024);
@@ -497,6 +573,16 @@ mod tests {
             let got = read_message(&mut rx).await.unwrap();
             assert_eq!(&got, expected);
         }
+    }
+
+    #[test]
+    fn handshake_extension_bits_roundtrip() {
+        let hs = Handshake::with_extensions(InfoHash([0x22; 20]), *b"-BT0001-123456789012", true);
+        assert!(hs.supports_extensions());
+        assert!(hs.supports_dht());
+        let decoded = Handshake::decode(&hs.encode()).unwrap();
+        assert!(decoded.supports_extensions());
+        assert!(decoded.supports_dht());
     }
 
     #[tokio::test]
@@ -517,8 +603,16 @@ mod tests {
             Err(WireError::InvalidPayloadLength { id: 4, .. })
         ));
         assert!(matches!(
-            PeerMessage::decode_body(&[20, 0, 1]), // Unknown/unimplemented ext ID
-            Err(WireError::UnknownMessageId(20))
+            PeerMessage::decode_body(&[9, 0]), // Truncated Port
+            Err(WireError::InvalidPayloadLength { id: 9, .. })
+        ));
+        assert!(matches!(
+            PeerMessage::decode_body(&[20]), // Extended missing ext_id
+            Err(WireError::InvalidPayloadLength { id: 20, .. })
+        ));
+        assert!(matches!(
+            PeerMessage::decode_body(&[21, 0, 1]), // Unknown message ID
+            Err(WireError::UnknownMessageId(21))
         ));
     }
 }

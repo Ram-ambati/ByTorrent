@@ -7,7 +7,7 @@
 *Intelligent scheduling across Wi-Fi, Cellular, and Ethernet — built Android-first, Windows-second, with zero core rewrites.*
 
 <p>
-  <img src="https://img.shields.io/badge/status-M0--M7%20Verified%20%7C%20M8%20Next-00C853?style=for-the-badge" alt="Status: M0-M7 Verified, M8 Next" />
+  <img src="https://img.shields.io/badge/status-M0--M8%20Verified%20%7C%20M9%20Next-00C853?style=for-the-badge" alt="Status: M0-M8 Verified, M9 Next" />
   <img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=for-the-badge" alt="License: AGPL-3.0" />
   <a href="https://github.com/Ram-ambati/ByTorrent/commits/main">
     <img src="https://img.shields.io/github/last-commit/Ram-ambati/ByTorrent?style=for-the-badge&color=5E35B1" alt="Last Commit" />
@@ -46,7 +46,7 @@ Most downloaders treat the device's default network as the only pipe. ByTorrent 
 
 ---
 
-## Verified Proof (M0–M7)
+## Verified Proof (M0–M8)
 
 Real measurements captured on physical Android hardware and Windows dual-link tests (full log in [docs/testing-results.md](docs/testing-results.md)):
 
@@ -63,6 +63,7 @@ Real measurements captured on physical Android hardware and Windows dual-link te
 - **M5:** From-scratch bencode, `.torrent` v1 metadata (`sha1`), HTTP tracker client, and BEP-3 peer wire protocol (19/19 tests) verified live across **Wi-Fi + Ethernet** against 4 qBittorrent 5.x seeders (`577` seeders, `Bitfield` + `Unchoke` in `3.55 s`).
 - **M6:** Full download & streaming foundation (32/32 tests): downloaded, **SHA-1 verified**, wrote across multi-file boundaries, and checkpointed 2 real *Big Buck Bunny* pieces (`524 KB` in `2.54 s`, readable `.en.srt` subtitle) plus tokenized `127.0.0.1` HTTP Range (`206`) server.
 - **M7:** Adaptive multi-network scheduler, monitoring, policy/quota enforcement, persistent self-healing workers, and live Material 3 dark Network Monitor UI (39/39 tests). Verified **16/16 pieces (`4,194,304 B`)** SHA-1 OK on both **Windows** (`55.9%` Wi-Fi / `44.1%` Ethernet, `1.43 Mbps`, within 0.5% of inverse-RTT optimum) and an **Android 5-event Wi-Fi + Cellular drop/restore torture test** (`57.8%` Wi-Fi / `42.2%` Cellular, zero crashes).
+- **M8:** Magnet URI (hex/Base32), BEP-10/9/11 (`ut_metadata`, `ut_pex`), BEP-15 UDP trackers, BEP-5 Kademlia DHT, and upload/seeding controls (55/55 tests, zero new crate deps). Verified live from a bare magnet link (`m8-probe`): UDP tracker (`305 ms`, `200` peers), 3-round DHT (`15` nodes, `6` tokens, `values=1`), **BEP-9 SHA-1 OK** (`qBittorrent/5.3.1`), and **4 live `ut_pex` messages (`+10` peers)**.
 
 ---
 
@@ -167,9 +168,9 @@ ByTorrent/
 | **M4** | Tokio transport, NDK network-bound sockets & NAT64 IPv4-literal validation | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
 | **M5** | Core BitTorrent v1 protocol (bencode, `.torrent`, HTTP trackers, peer wire) | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
 | **M6** | Piece scheduler, SHA-1 verification, storage, resume & **streaming foundation** | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`687166e`) |
-| **M7** | Adaptive multi-network bandwidth aggregation, self-healing failover & live UI | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
-| **M8** | Magnets (BEP-9), UDP trackers (BEP-15), DHT (BEP-5), PEX (BEP-11) & seeding | ![Next](https://img.shields.io/badge/Next-FFB300?style=flat-square) |
-| **M9** | Background service (`onTimeout` / transfer jobs), Room SQLite & crash recovery | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
+| **M7** | Adaptive multi-network bandwidth aggregation, self-healing failover & live UI | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`8ca75d6`) |
+| **M8** | Magnets (BEP-9), UDP trackers (BEP-15), DHT (BEP-5), PEX (BEP-11) & seeding | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
+| **M9** | Background service (`onTimeout` / transfer jobs), Room SQLite & crash recovery | ![Next](https://img.shields.io/badge/Next-FFB300?style=flat-square) |
 | **M10** | Full 5-section Material 3 UI, policies, Media3 player & data-cost estimator | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
 | **M11** | Performance, security & multi-OEM/carrier/NAT64 compatibility matrix | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
 | **M12** | Signed release builds, opt-in crash diagnostics, beta & public release | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |

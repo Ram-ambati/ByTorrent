@@ -21,8 +21,16 @@ use bytorrent_core::network::scheduler::adaptive::AdaptiveScheduler;
 use bytorrent_core::network::transport::{
     probe_public_ip, BoxFuture, DefaultTransport, NetworkId, NetworkKind, NetworkTransport,
 };
+use bytorrent_core::torrent::discovery::dht::{
+    query_get_peers, NodeId, RoutingTable, DEFAULT_BOOTSTRAP_NODES,
+};
+use bytorrent_core::torrent::metadata::magnet::MagnetLink;
 use bytorrent_core::torrent::metadata::metainfo::TorrentMetadata;
 use bytorrent_core::torrent::pieces::tracker::Bitfield;
+use bytorrent_core::torrent::protocol::extended::{
+    ExtendedHandshake, MetadataAssembler, MetadataMessage, PexMessage, EXT_HANDSHAKE_ID,
+    LOCAL_UT_METADATA_ID, LOCAL_UT_PEX_ID,
+};
 use bytorrent_core::torrent::protocol::wire::{
     perform_handshake, read_message, write_message, Handshake, PeerMessage,
 };
@@ -30,6 +38,7 @@ use bytorrent_core::torrent::resume::checkpoint::ResumeCheckpoint;
 use bytorrent_core::torrent::scheduler::policy::{PiecePriority, PieceScheduler};
 use bytorrent_core::torrent::storage::disk::DiskStorage;
 use bytorrent_core::torrent::trackers::http::{self, AnnounceRequest, TrackerEvent};
+use bytorrent_core::torrent::trackers::udp;
 use bytorrent_core::torrent::verification::verify_piece;
 use tokio::net::{lookup_host, TcpSocket, TcpStream};
 use tokio::time::timeout;
@@ -150,6 +159,15 @@ async fn main() {
             std::process::exit(1);
         }
         fetch_multi(path, tracker, piece_limit, Path::new(out_dir), local_ips).await;
+        return;
+    }
+
+    if args.first().map(String::as_str) == Some("m8-probe") {
+        let Some(magnet_uri) = args.get(1) else {
+            eprintln!("Usage: bytorrent-cli m8-probe <magnet-uri>");
+            std::process::exit(1);
+        };
+        m8_probe(magnet_uri).await;
         return;
     }
 
@@ -929,4 +947,316 @@ async fn fetch_multi(
     let resume_path = out_dir.join("session.resume");
     cp.save_atomic(&resume_path).expect("resume save failed");
     println!("  Resume saved: {}", resume_path.display());
+}
+
+/// M8 Live End-to-End Probe:
+///   1. Parses a magnet URI (hex or Base32).
+///   2. Announces to UDP trackers (BEP-15).
+///   3. Sends a real KRPC `get_peers` query to a public DHT bootstrap node (BEP-5).
+///   4. Connects to live peers via BEP-10, downloads `info` metadata via BEP-9 (`ut_metadata`),
+///      verifies SHA-1 == magnet `info_hash`, and logs any BEP-11 (`ut_pex`) updates.
+async fn m8_probe(magnet_uri: &str) {
+    let magnet = MagnetLink::parse(magnet_uri).expect("invalid magnet URI");
+    let peer_id = *b"-BT0001-000000000008";
+    let transport = DefaultTransport;
+
+    println!("\n=== M8 Live Protocol Probe ===");
+    println!("  InfoHash      : {}", magnet.info_hash);
+    if let Some(name) = &magnet.display_name {
+        println!("  Display Name  : {name}");
+    }
+    println!("  Trackers      : {}", magnet.trackers.len());
+
+    // 1. Try BEP-15 UDP trackers (and HTTP trackers if present).
+    let req = AnnounceRequest {
+        info_hash: magnet.info_hash,
+        peer_id,
+        port: 6881,
+        uploaded: 0,
+        downloaded: 0,
+        left: 0,
+        compact: true,
+        event: Some(TrackerEvent::Started),
+    };
+
+    let mut peers: Vec<SocketAddr> = Vec::new();
+    for tr in &magnet.trackers {
+        if tr.starts_with("udp://") {
+            let t0 = Instant::now();
+            match udp::announce(&transport, NetworkId(0), tr, &req).await {
+                Ok(resp) => {
+                    println!(
+                        "  [UDP OK] {tr} ({} ms): seeders={:?}, leechers={:?}, peers={}",
+                        t0.elapsed().as_millis(),
+                        resp.complete,
+                        resp.incomplete,
+                        resp.peers.len()
+                    );
+                    for p in resp.peers {
+                        if !peers.contains(&p) {
+                            peers.push(p);
+                        }
+                    }
+                }
+                Err(e) => println!("  [UDP ERR] {tr}: {e}"),
+            }
+        } else if tr.starts_with("http://") {
+            let t0 = Instant::now();
+            match http::announce(&transport, NetworkId(0), tr, &req).await {
+                Ok(resp) => {
+                    println!(
+                        "  [HTTP OK] {tr} ({} ms): seeders={:?}, leechers={:?}, peers={}",
+                        t0.elapsed().as_millis(),
+                        resp.complete,
+                        resp.incomplete,
+                        resp.peers.len()
+                    );
+                    for p in resp.peers {
+                        if !peers.contains(&p) {
+                            peers.push(p);
+                        }
+                    }
+                }
+                Err(e) => println!("  [HTTP ERR] {tr}: {e}"),
+            }
+        }
+    }
+
+    // 2. Live multi-hop iterative BEP-5 DHT lookup using RoutingTable (up to 3 rounds).
+    let dht_node_id = NodeId(*b"ByTorrentM8Probe0001");
+    let target_id = NodeId(*magnet.info_hash.as_bytes());
+    let mut table = RoutingTable::new(dht_node_id);
+    let mut queried: std::collections::HashSet<SocketAddr> = std::collections::HashSet::new();
+    let mut frontier: Vec<SocketAddr> = Vec::new();
+    let mut dht_peers: Vec<SocketAddr> = Vec::new();
+    let mut dht_tokens = 0usize;
+
+    for bootstrap in DEFAULT_BOOTSTRAP_NODES {
+        if let Ok(mut addrs) = lookup_host(*bootstrap).await {
+            if let Some(addr) = addrs.find(|a| a.is_ipv4()) {
+                frontier.push(addr);
+            }
+        }
+    }
+
+    let dht_start = Instant::now();
+    for round in 1..=3 {
+        let batch: Vec<SocketAddr> = frontier
+            .iter()
+            .copied()
+            .filter(|a| queried.insert(*a))
+            .take(12)
+            .collect();
+        if batch.is_empty() {
+            break;
+        }
+        let mut set = tokio::task::JoinSet::new();
+        for (i, addr) in batch.into_iter().enumerate() {
+            let ih = magnet.info_hash;
+            let tx = format!("r{round}{i:x}").into_bytes();
+            set.spawn(async move {
+                let res = query_get_peers(addr, dht_node_id, ih, &tx, Duration::from_secs(2)).await;
+                (addr, res)
+            });
+        }
+
+        let mut ok_count = 0usize;
+        let mut new_nodes = 0usize;
+        let mut new_values = 0usize;
+        let now = Instant::now();
+        while let Some(joined) = set.join_next().await {
+            if let Ok((_addr, Ok(resp))) = joined {
+                ok_count += 1;
+                if resp.token.is_some() {
+                    dht_tokens += 1;
+                }
+                for n in resp.nodes {
+                    if table.upsert(n, now) {
+                        new_nodes += 1;
+                    }
+                }
+                for p in resp.values {
+                    if !dht_peers.contains(&p) {
+                        dht_peers.push(p);
+                        new_values += 1;
+                    }
+                    if !peers.contains(&p) {
+                        peers.push(p);
+                    }
+                }
+            }
+        }
+        println!(
+            "  [DHT round {round}] replies={ok_count}, +nodes={new_nodes}, +values={new_values}, table={}, total_dht_peers={}, tokens={dht_tokens}",
+            table.len(),
+            dht_peers.len()
+        );
+        if dht_peers.len() >= 10 {
+            break;
+        }
+        frontier = table
+            .closest_nodes(&target_id, 24)
+            .into_iter()
+            .map(|n| n.addr)
+            .filter(|a| !queried.contains(a))
+            .collect();
+    }
+    println!(
+        "  [DHT summary] queried={} nodes in {} ms, found {} peer values, {} tokens",
+        queried.len(),
+        dht_start.elapsed().as_millis(),
+        dht_peers.len(),
+        dht_tokens
+    );
+
+    // 3. Try live peers concurrently (preferring DHT peers first, then tracker peers)
+    //    to capture BEP-10 handshake, BEP-9 `ut_metadata`, AND BEP-11 `ut_pex`.
+    let mut candidate_peers: Vec<SocketAddr> = Vec::new();
+    for p in dht_peers.iter().chain(peers.iter()) {
+        if !candidate_peers.contains(p) {
+            candidate_peers.push(*p);
+        }
+        if candidate_peers.len() >= 48 {
+            break;
+        }
+    }
+
+    let mut fetched_meta: Option<TorrentMetadata> = None;
+    let mut hs_ok = 0usize;
+    let mut ext_ok = 0usize;
+    let mut pex_advertised = 0usize;
+    let mut pex_seen = 0usize;
+    let mut pex_msgs = 0usize;
+
+    let mut probe_set = tokio::task::JoinSet::new();
+    for peer_addr in candidate_peers {
+        let ih = magnet.info_hash;
+        let trackers = magnet.trackers.clone();
+        probe_set.spawn(async move {
+            let mut stream = timeout(Duration::from_secs(2), TcpStream::connect(peer_addr))
+                .await
+                .ok()?
+                .ok()?;
+            let local_hs = Handshake::with_extensions(ih, peer_id, true);
+            let remote_hs = perform_handshake(&mut stream, &local_hs).await.ok()?;
+            let mut info = (peer_addr, true, false, false, 0usize, 0usize, None::<TorrentMetadata>, None::<String>);
+            if !remote_hs.supports_extensions() {
+                return Some(info);
+            }
+            info.2 = true;
+            let ext_hs = ExtendedHandshake::local(None, Some(6881));
+            write_message(
+                &mut stream,
+                &PeerMessage::Extended {
+                    ext_id: EXT_HANDSHAKE_ID,
+                    payload: ext_hs.encode(),
+                },
+            )
+            .await
+            .ok()?;
+
+            let mut assembler: Option<MetadataAssembler> = None;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                let msg = match timeout(Duration::from_secs(3), read_message(&mut stream)).await {
+                    Ok(Ok(m)) => m,
+                    _ => break,
+                };
+                match msg {
+                    PeerMessage::Extended { ext_id: 0, payload } => {
+                        if let Ok(rhs) = ExtendedHandshake::decode(&payload) {
+                            info.3 = rhs.ut_pex_id().is_some();
+                            info.7 = rhs.client.clone();
+                            if let (Some(ut_id), Some(size)) = (rhs.ut_metadata_id(), rhs.metadata_size) {
+                                if let Ok(asm) = MetadataAssembler::new(ih, size) {
+                                    let missing = asm.missing_pieces();
+                                    assembler = Some(asm);
+                                    for p in missing {
+                                        let _ = write_message(
+                                            &mut stream,
+                                            &PeerMessage::Extended {
+                                                ext_id: ut_id,
+                                                payload: MetadataMessage::Request { piece: p }.encode(),
+                                            },
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    PeerMessage::Extended { ext_id, payload } if ext_id == LOCAL_UT_METADATA_ID => {
+                        if let Ok(MetadataMessage::Data { piece, total_size, data }) =
+                            MetadataMessage::decode(&payload)
+                        {
+                            if let Some(asm) = assembler.as_mut() {
+                                if matches!(asm.add_piece(piece, total_size, &data), Ok(true)) {
+                                    if let Ok(meta) = asm.finalize(None, &trackers) {
+                                        info.6 = Some(meta);
+                                        // If peer didn't advertise PEX, we can finish early.
+                                        if !info.3 {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    PeerMessage::Extended { ext_id, payload } if ext_id == LOCAL_UT_PEX_ID => {
+                        if let Ok(pex) = PexMessage::decode(&payload) {
+                            info.4 += pex.added.len();
+                            info.5 += 1;
+                            if info.6.is_some() {
+                                break;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some(info)
+        });
+    }
+
+    while let Some(joined) = probe_set.join_next().await {
+        if let Ok(Some((addr, did_hs, did_ext, has_pex, added_n, msg_n, meta, client))) = joined {
+            if did_hs {
+                hs_ok += 1;
+            }
+            if did_ext {
+                ext_ok += 1;
+            }
+            if has_pex {
+                pex_advertised += 1;
+            }
+            if msg_n > 0 {
+                pex_msgs += msg_n;
+                pex_seen += added_n;
+                println!(
+                    "  [BEP-11 PEX] {addr} client={client:?}: {msg_n} msg(s), +{added_n} peers"
+                );
+            } else if has_pex {
+                println!(
+                    "  [BEP-10 PEX-capable] {addr} client={client:?} (ut_pex advertised)"
+                );
+            }
+            if let Some(m) = meta {
+                if fetched_meta.is_none() {
+                    println!(
+                        "  [BEP-9 SHA-1 OK] from {addr} client={client:?}: '{}' ({} B, {} pieces, {} files)",
+                        m.name,
+                        m.total_length,
+                        m.piece_count(),
+                        m.files.len()
+                    );
+                    fetched_meta = Some(m);
+                }
+            }
+        }
+    }
+
+    println!(
+        "  [SUMMARY] bep9_verified={}, hs_ok={hs_ok}, ext_ok={ext_ok}, pex_advertised={pex_advertised}, pex_msgs={pex_msgs}, pex_added={pex_seen}",
+        fetched_meta.is_some()
+    );
 }
