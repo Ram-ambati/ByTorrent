@@ -7,7 +7,7 @@
 *Intelligent scheduling across Wi-Fi, Cellular, and Ethernet — built Android-first, Windows-second, with zero core rewrites.*
 
 <p>
-  <img src="https://img.shields.io/badge/status-M0--M8%20Verified%20%7C%20M9%20Next-00C853?style=for-the-badge" alt="Status: M0-M8 Verified, M9 Next" />
+  <img src="https://img.shields.io/badge/status-M0--M10%20Verified%20%7C%20M11%20Next-00C853?style=for-the-badge" alt="Status: M0-M10 Verified, M11 Next" />
   <img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=for-the-badge" alt="License: AGPL-3.0" />
   <a href="https://github.com/Ram-ambati/ByTorrent/commits/main">
     <img src="https://img.shields.io/github/last-commit/Ram-ambati/ByTorrent?style=for-the-badge&color=5E35B1" alt="Last Commit" />
@@ -46,7 +46,7 @@ Most downloaders treat the device's default network as the only pipe. ByTorrent 
 
 ---
 
-## Verified Proof (M0–M8)
+## Verified Proof (M0–M10)
 
 Real measurements captured on physical Android hardware and Windows dual-link tests (full log in [docs/testing-results.md](docs/testing-results.md)):
 
@@ -64,6 +64,8 @@ Real measurements captured on physical Android hardware and Windows dual-link te
 - **M6:** Full download & streaming foundation (32/32 tests): downloaded, **SHA-1 verified**, wrote across multi-file boundaries, and checkpointed 2 real *Big Buck Bunny* pieces (`524 KB` in `2.54 s`, readable `.en.srt` subtitle) plus tokenized `127.0.0.1` HTTP Range (`206`) server.
 - **M7:** Adaptive multi-network scheduler, monitoring, policy/quota enforcement, persistent self-healing workers, and live Material 3 dark Network Monitor UI (39/39 tests). Verified **16/16 pieces (`4,194,304 B`)** SHA-1 OK on both **Windows** (`55.9%` Wi-Fi / `44.1%` Ethernet, `1.43 Mbps`, within 0.5% of inverse-RTT optimum) and an **Android 5-event Wi-Fi + Cellular drop/restore torture test** (`57.8%` Wi-Fi / `42.2%` Cellular, zero crashes).
 - **M8:** Magnet URI (hex/Base32), BEP-10/9/11 (`ut_metadata`, `ut_pex`), BEP-15 UDP trackers, BEP-5 Kademlia DHT, bound NDK UDP (`SOCK_DGRAM`), and upload/seeding controls (55/55 tests, zero new crate deps). Verified live on **desktop** (`m8-probe`) and **Android (`fb1ce7242459`)**: UDP IPv4 Wi-Fi (`550 ms`, `200` peers) & IPv6 NAT64 Cellular (`412 ms`, `200` peers), DHT (`15` Wi-Fi + `8` Cell nodes), **BEP-9 SHA-1 OK**, and **7 live `ut_pex` msgs (`+19` peers)**.
+- **M9:** Room SQLite (`2.8.5`), `DownloadService` (`dataSync` + Android 15+ `onTimeout`), `BootReceiver`, `StorageHelper` (`StatFs` + `MediaStore.Downloads` export), lock-free stop, auto-resume from `session.resume`, and **Pause / Resume / Reset** UI verified on `fb1ce7242459` (`8/16`, `2.58 MB` restored across reinstall, **`6.84 Mbps`** dual-network peak).
+- **M10:** 4-tab Material 3 UI (`Torrents · Files · Network · Settings`), Media3 preview, 7-category Settings, browser `magnet:`/`.torrent` intents, custom ByTorrent adaptive launcher icon, BEP-6 Fast Extension + streaming 24-tracker/80-probe BEP-9 discovery, `removeSession` delete/stop cleanup, and desktop CLI `fetch-magnet` (55/55 core tests + Android unit test). Verified on `fb1ce7242459` (**`361.00 MB / 2.80 GB`**, `361/2865 pcs`, `12.6%`) and Windows CLI (**`34.00 MB / 2.64 GB`**, `34/2703 pcs`, `pool=1855`).
 
 ---
 
@@ -169,10 +171,10 @@ ByTorrent/
 | **M5** | Core BitTorrent v1 protocol (bencode, `.torrent`, HTTP trackers, peer wire) | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
 | **M6** | Piece scheduler, SHA-1 verification, storage, resume & **streaming foundation** | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`687166e`) |
 | **M7** | Adaptive multi-network bandwidth aggregation, self-healing failover & live UI | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`8ca75d6`) |
-| **M8** | Magnets (BEP-9), UDP trackers (BEP-15), DHT (BEP-5), PEX (BEP-11) & seeding | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
-| **M9** | Background service (`onTimeout` / transfer jobs), Room SQLite & crash recovery | ![Next](https://img.shields.io/badge/Next-FFB300?style=flat-square) |
-| **M10** | Full 5-section Material 3 UI, policies, Media3 player & data-cost estimator | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
-| **M11** | Performance, security & multi-OEM/carrier/NAT64 compatibility matrix | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
+| **M8** | Magnets (BEP-9), UDP trackers (BEP-15), DHT (BEP-5), PEX (BEP-11) & seeding | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`e56c53b`) |
+| **M9** | Background service (`onTimeout` / transfer jobs), Room SQLite & crash recovery | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
+| **M10** | 4-tab Material 3 UI, real magnet engine, Media3 preview, delete/stop fix & CLI | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
+| **M11** | Performance, security & multi-OEM/carrier/NAT64 compatibility matrix | ![Next](https://img.shields.io/badge/Next-FFB300?style=flat-square) |
 | **M12** | Signed release builds, opt-in crash diagnostics, beta & public release | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
 
 *Post-release vision (strictly decoupled from any ByTorrent cloud service): Windows companion app, remote/web dashboard, RSS automation, LAN transfer, plugin API, and optional config sync.*
@@ -194,6 +196,17 @@ ByTorrent/
 ```powershell
 cd engine
 cargo run -p bytorrent-cli
+
+# Download any magnet:? URI or local .torrent file (wrap magnet URI in single quotes!)
+cargo build -p bytorrent-cli --release
+.\target\release\bytorrent-cli.exe fetch-magnet 'magnet:?xt=urn:btih:YOUR_LINK_HERE' '..\temp\my_dl'
+
+# Optional piece limit or explicit local interface IPs (Wi-Fi + Ethernet)
+.\target\release\bytorrent-cli.exe fetch-magnet 'magnet:?xt=urn:btih:YOUR_LINK_HERE' '..\temp\my_dl' --pieces 16
+.\target\release\bytorrent-cli.exe fetch-magnet 'magnet:?xt=urn:btih:YOUR_LINK_HERE' '..\temp\my_dl' --ip 192.168.0.9 --ip 10.73.125.45
+
+# Probe metadata, DHT & PEX without downloading files
+.\target\release\bytorrent-cli.exe m8-probe 'magnet:?xt=urn:btih:YOUR_LINK_HERE'
 ```
 
 ### Cross-Compile the Android Native Library (`arm64-v8a`)

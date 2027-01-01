@@ -1,24 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Core Dark Surface Palette -->
-    <color name="bt_bg">#FF0B0E14</color>
-    <color name="bt_surface">#FF141923</color>
-    <color name="bt_surface_elevated">#FF1C2331</color>
-    <color name="bt_stroke">#FF273043</color>
+    <!-- 60/30/10 OLED Tonal Surface Hierarchy (Zero harsh card borders!) -->
+    <color name="bt_bg">#FF0D1015</color>
+    <color name="bt_surface">#FF141922</color>
+    <color name="bt_surface_elevated">#FF1B222E</color>
+    <color name="bt_nav_indicator">#FF24344D</color>
+    <color name="bt_divider">#14FFFFFF</color>
+    <color name="bt_stroke">#14FFFFFF</color>
 
-    <!-- Text Hierarchy -->
-    <color name="bt_text_primary">#FFF1F5F9</color>
-    <color name="bt_text_secondary">#FF94A3B8</color>
-    <color name="bt_text_muted">#FF64748B</color>
+    <!-- Soft Text Hierarchy (avoids harsh white glare on dark backgrounds) -->
+    <color name="bt_text_primary">#FFEAECEF</color>
+    <color name="bt_text_secondary">#FF9AA4B2</color>
+    <color name="bt_text_muted">#FF667085</color>
 
-    <!-- Network & Status Accents -->
-    <color name="bt_accent">#FF6366F1</color>
-    <color name="bt_accent_soft">#336366F1</color>
-    <color name="bt_wifi">#FF10B981</color>
-    <color name="bt_wifi_track">#3310B981</color>
+    <!-- Desaturated Semantic Accents (zero eye-strain / halation) -->
+    <color name="bt_accent">#FF8AB4F8</color>
+    <color name="bt_accent_on">#FF0B1F3A</color>
+    <color name="bt_accent_soft">#228AB4F8</color>
+    <color name="bt_wifi">#FF4ADE80</color>
+    <color name="bt_wifi_track">#224ADE80</color>
     <color name="bt_cell">#FF38BDF8</color>
-    <color name="bt_cell_track">#3338BDF8</color>
-    <color name="bt_warn">#FFF59E0B</color>
-    <color name="bt_error">#FFEF4444</color>
-    <color name="bt_track_neutral">#FF242C3D</color>
+    <color name="bt_cell_track">#2238BDF8</color>
+    <color name="bt_warn">#FFFBBF24</color>
+    <color name="bt_error">#FFF87171</color>
+    <color name="bt_track_neutral">#FF212836</color>
 </resources>

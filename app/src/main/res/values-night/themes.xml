@@ -1,12 +1,16 @@
 <resources>
     <style name="Theme.ByTorrent" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">@color/bt_accent</item>
-        <item name="colorOnPrimary">@color/bt_text_primary</item>
+        <item name="colorOnPrimary">@color/bt_accent_on</item>
         <item name="colorSecondary">@color/bt_wifi</item>
+        <item name="colorSecondaryContainer">@color/bt_nav_indicator</item>
+        <item name="colorOnSecondaryContainer">@color/bt_accent</item>
         <item name="colorSurface">@color/bt_surface</item>
         <item name="colorOnSurface">@color/bt_text_primary</item>
+        <item name="colorSurfaceVariant">@color/bt_surface_elevated</item>
+        <item name="colorOnSurfaceVariant">@color/bt_text_secondary</item>
         <item name="android:windowBackground">@color/bt_bg</item>
         <item name="android:statusBarColor">@color/bt_bg</item>
-        <item name="android:navigationBarColor">@color/bt_bg</item>
+        <item name="android:navigationBarColor">@color/bt_surface</item>
     </style>
 </resources>

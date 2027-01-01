@@ -66,6 +66,10 @@ impl PieceScheduler {
         self.completed.is_complete()
     }
 
+    pub fn is_in_progress(&self, index: usize) -> bool {
+        self.in_progress.contains_key(&index)
+    }
+
     pub fn piece_priority(&self, index: usize) -> Option<PiecePriority> {
         self.priorities.get(index).copied()
     }

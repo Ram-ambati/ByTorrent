@@ -143,6 +143,16 @@ pub enum PeerMessage {
     Cancel { index: u32, begin: u32, length: u32 },
     /// ID 9 — BEP-5 DHT listening port advertised by the peer.
     Port(u16),
+    /// ID 13 — BEP-6 Fast Extension piece suggestion.
+    SuggestPiece(u32),
+    /// ID 14 — BEP-6 Fast Extension: sender has every piece.
+    HaveAll,
+    /// ID 15 — BEP-6 Fast Extension: sender has zero pieces.
+    HaveNone,
+    /// ID 16 — BEP-6 Fast Extension: rejects a previously requested block.
+    RejectRequest { index: u32, begin: u32, length: u32 },
+    /// ID 17 — BEP-6 Fast Extension: piece allowed even while choked.
+    AllowedFast(u32),
     /// ID 20 — BEP-10 extension protocol message (`ext_id = 0` is handshake).
     Extended { ext_id: u8, payload: Vec<u8> },
 }
@@ -218,6 +228,21 @@ impl PeerMessage {
                 out.extend_from_slice(&3u32.to_be_bytes());
                 out.push(9);
                 out.extend_from_slice(&port.to_be_bytes());
+            }
+            PeerMessage::SuggestPiece(piece) => {
+                out.extend_from_slice(&5u32.to_be_bytes());
+                out.push(13);
+                out.extend_from_slice(&piece.to_be_bytes());
+            }
+            PeerMessage::HaveAll => push_simple(&mut out, 14),
+            PeerMessage::HaveNone => push_simple(&mut out, 15),
+            PeerMessage::RejectRequest { index, begin, length } => {
+                push_request_like(&mut out, 16, *index, *begin, *length);
+            }
+            PeerMessage::AllowedFast(piece) => {
+                out.extend_from_slice(&5u32.to_be_bytes());
+                out.push(17);
+                out.extend_from_slice(&piece.to_be_bytes());
             }
             PeerMessage::Extended { ext_id, payload } => {
                 let len = u32::try_from(payload.len())
@@ -304,6 +329,36 @@ impl PeerMessage {
                     payload[0],
                     payload[1],
                 ])))
+            }
+            13 => {
+                if payload.len() != 4 {
+                    return Err(WireError::InvalidPayloadLength {
+                        id,
+                        expected: "4",
+                        actual: payload.len(),
+                    });
+                }
+                Ok(PeerMessage::SuggestPiece(read_u32(payload, 0)))
+            }
+            14 => expect_empty(id, payload, PeerMessage::HaveAll),
+            15 => expect_empty(id, payload, PeerMessage::HaveNone),
+            16 => {
+                let (index, begin, length) = parse_request_like(id, payload)?;
+                Ok(PeerMessage::RejectRequest {
+                    index,
+                    begin,
+                    length,
+                })
+            }
+            17 => {
+                if payload.len() != 4 {
+                    return Err(WireError::InvalidPayloadLength {
+                        id,
+                        expected: "4",
+                        actual: payload.len(),
+                    });
+                }
+                Ok(PeerMessage::AllowedFast(read_u32(payload, 0)))
             }
             20 => {
                 if payload.is_empty() {

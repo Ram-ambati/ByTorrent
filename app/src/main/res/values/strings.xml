@@ -17,7 +17,12 @@
     <string name="quota_1mb">1 MB</string>
     <string name="quota_2mb">2 MB</string>
     <string name="action_start_download">Start Download</string>
-    <string name="action_stop_download">Stop Download</string>
+    <string name="action_pause_download">Pause Download</string>
+    <string name="action_resume_download">Resume Download</string>
+    <string name="action_stop_download">Pause</string>
+    <string name="action_pause_all">Pause All</string>
+    <string name="action_resume_all">Resume All</string>
+    <string name="action_reset">Reset</string>
     <string name="action_probe_m8">Test M8 (Magnet · UDP · DHT · PEX)</string>
     <string name="label_live_activity">Live Activity</string>
     <string name="activity_empty">Tap Start Download to combine Wi-Fi &amp; Cellular in real time.</string>
@@ -26,4 +31,20 @@
     <string name="metrics_placeholder">0.00 MB · RTT — · Pipe 0</string>
     <string name="peer_none">Peer: idle</string>
     <string name="progress_placeholder">0 / 16 pieces · 0.00 / 4.00 MB · 0.0 s</string>
+    <string name="notif_channel_name">ByTorrent Downloads</string>
+    <string name="notif_channel_desc">Live multi-network download progress and recovery alerts</string>
+    <string name="nav_torrents">Torrents</string>
+    <string name="nav_files">Files</string>
+    <string name="nav_network">Network</string>
+    <string name="nav_settings">Settings</string>
+    <string name="label_magnet_input">Magnet URI</string>
+    <string name="hint_magnet_uri">magnet:?xt=urn:btih:…</string>
+    <string name="action_probe_magnet">Run M8 Network Probe</string>
+    <string name="action_add_torrent">Add</string>
+    <string name="label_no_torrents">No torrents yet</string>
+    <string name="label_no_torrents_sub">Tap + Add below to paste a magnet link, open a .torrent file, or tap any magnet in your browser.</string>
+    <string name="label_no_files">No downloaded media or files yet</string>
+    <string name="label_no_files_sub">Files appear here automatically as downloads progress. Tap any video or audio file to preview immediately.</string>
+    <string name="label_data_estimator">Cellular Data-Cost Estimator</string>
+    <string name="estimator_disclaimer">Estimate includes ~8% protocol/retry overhead. Actual usage depends on peer speed ratios and swarm availability.</string>
 </resources>

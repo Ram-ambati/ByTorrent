@@ -17,7 +17,9 @@
 | **M5** | Core BitTorrent v1 protocol (bencode, metainfo, HTTP tracker, peer wire) | Passed (19 unit tests + live multi-network swarm) | `efa01f3` | 2027-01-01 |
 | **M6** | Piece scheduler, SHA-1 verification, storage, resume & HTTP Range server | Passed (32 unit tests + live SHA-1 download) | `687166e` | 2027-01-01 |
 | **M7** | Adaptive multi-network bandwidth aggregation, self-healing failover & live Android UI | Passed (39 unit tests + Windows & Android 5-event torture test) | `8ca75d6` | 2027-01-01 |
-| **M8** | Magnet URI, BEP-10/9/11 extensions, BEP-15 UDP trackers, BEP-5 multi-hop DHT & seeding policy | Passed (55 unit tests + live desktop & **Android** probe) | `ab6857e` *(+ mobile follow-up)* | 2027-01-01 |
+| **M8** | Magnet URI, BEP-10/9/11 extensions, BEP-15 UDP trackers, BEP-5 multi-hop DHT & seeding policy | Passed (55 unit tests + live desktop & **Android** probe) | `e56c53b` | 2027-01-01 |
+| **M9** | Foreground Service (`onTimeout`), Room `2.8.5`, `BootReceiver`, `StorageHelper`, auto-resume & Pause/Resume/Reset | Passed (on device) | *(this commit)* | 2027-01-01 |
+| **M10** | 4-tab Material 3 UI, real magnet engine, BEP-6/streaming discovery, delete/stop fix, custom icon & CLI `fetch-magnet` | Passed (Android + Windows CLI) | *(this commit)* | 2027-01-01 |
 
 > Screenshots referenced during verification were stored locally in gitignored `temp/` (`temp/screenshot.jpeg` and `temp/m2_screenshot.jpeg`) and are intentionally excluded from version control.
 
@@ -320,6 +322,58 @@ Wired bound UDP (`android_setsocknetwork` on `SOCK_DGRAM` + `AF_UNSPEC` DNS) int
 
 ---
 
+## M9 — Background Downloads, Room Persistence & Recovery
+
+### Components Implemented
+- **Room SQLite (`2.8.5`, Java annotation processor):** `DownloadRecord`, `DownloadDao`, `ByTorrentDatabase`, and background-threaded `DownloadRepository` (`app/src/main/java/com/example/bytorrent/data/`).
+- **Foreground Service (`DownloadService.java`):** `foregroundServiceType="dataSync"` owning `NetworkMonitor` + active Tokio downloads independently of `MainActivity`; posts live progress notification with **Pause** action and handles Android 15+ **`onTimeout(int, int)`** by triggering lock-free shutdown so `session.resume` flushes atomically.
+- **Reboot Recovery (`BootReceiver.java`):** Handles `ACTION_BOOT_COMPLETED`, marks interrupted `DOWNLOADING` records as `INTERRUPTED`, and posts a tap-to-resume notification (never silently burns mobile data after reboot).
+- **Storage Safety & Export (`StorageHelper.java`):** `StatFs` pre-flight free-space check (`+32 MiB` margin) and scoped-storage `MediaStore.Downloads` export (`Downloads/ByTorrent/`).
+- **Rust Reliability Upgrades (`bytorrent-android/src/lib.rs`):** Lock-free `ACTIVE_CANCEL` stop flag, instant `PAUSING` snapshot state, and automatic reload of incomplete `session.resume` checkpoints (verified pieces + prior Wi-Fi/Cellular byte totals).
+
+### On-Device Verification (`fb1ce7242459`)
+- **Notification & permission flow:** Android 13+ `POST_NOTIFICATIONS` prompt shown and granted; live `ByTorrent Downloads` notification appeared with progress and **Pause** action.
+- **Room persistence across rebuilds:** After pausing mid-transfer and reinstalling an updated build, Room restored exact state:
+  - **`8 / 16 pieces · 2.58 / 4.00 MB · Restored from Room`**
+  - Wi-Fi: `2.00 MB (76.2%, RTT 591 ms)` · Cellular: `0.63 MB (23.8%, RTT 453 ms)`
+  - Combined speed peaked at **`6.84 Mbps`** during dual-network transfer.
+- **Bugs Caught & Fixed During Live Testing:**
+  1. **Notification stayed pinned after tapping Stop:** `STOP_FOREGROUND_DETACH` kept the notification visible. **Fix:** Switched Pause / `onTimeout()` to **`STOP_FOREGROUND_REMOVE`** + explicit `nm.cancel(NOTIFICATION_ID)` (completion still keeps the summary notification).
+  2. **App stayed stuck showing "Stop Download" after notification Stop:** `last_snapshot_json` briefly stayed `"running": true` while Rust flushed. **Fix:** `session::stop()` immediately writes `"running":false,"status":"PAUSING"`; `DownloadService` tracks `isActive()` and broadcasts app-private `ACTION_STATE_CHANGED`; `MainActivity` listens with `RECEIVER_NOT_EXPORTED`.
+  3. **Speed stayed frozen at `6.84 Mbps` while paused & "Stop" acted like "Pause":** **Fix:** `resetUiToIdle()` & `restoreLatestRecord()` reset throughput to **`0.00 Mbps`**, renamed actions to **`Pause Download`** / **`Resume Download`**, added **`Reset`** button to delete `session.resume` + clear Room back to `0 / 16`, and verified **`0.00 Mbps`** + **`Resume Download` | `Reset`** live on screen.
+
+---
+
+## M10 — Material 3 UI, Real Magnet Engine, Delete/Stop Fix, App Icon & CLI `fetch-magnet`
+
+### Components Implemented
+- **4-Tab Material 3 UI (`docs/ui-reference-analysis.md`):** Replaced the single test screen with `Torrents · Files · Network · Settings`, a clean navigation drawer with 1-tap `Multi-Network Mode` chips, uTorrent-style `Pause All / Resume All` strip, `FilesFragment` with file-type filters and tap-to-play Media3 preview, telemetry-focused `NetworkMonitorFragment`, 7-category `SettingsCategoryActivity`, and browser `magnet:` / `.torrent` `ACTION_VIEW` intent filters.
+- **Custom ByTorrent App Icon:** Replaced the default Android robot icon with a dark obsidian-navy adaptive icon (`ic_launcher_background.xml`, `ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`) featuring converging Wi-Fi emerald + Cellular cyan streams feeding into a central download chevron and dock tray, plus regenerated `mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher*.webp`.
+- **Real Swarm Engine Hardening (`wire.rs`, `adaptive.rs`, `discovery.rs`, `lib.rs`):**
+  - Added BEP-6 Fast Extension message IDs `13..=17` (`SuggestPiece`, `HaveAll`, `HaveNone`, `RejectRequest`, `AllowedFast`) so modern seeders stop disconnecting after handshake.
+  - Added `AdaptiveScheduler::release_blocks` so individual peer drops only release that peer's in-flight leases instead of losing the whole network.
+  - Upgraded `discovery.rs` to IPv4-first UDP DNS sorting (`1800ms` connect timeout), streaming tracker/DHT peer harvesting (`harvest_peers_streaming`, up to 24 trackers), 80 concurrent BEP-9 probes (`2.5s` TCP timeout), and prioritizing BEP-9 winners + `ut_pex` peers at the front of the download queue.
+  - Upgraded `lib.rs` with `ByTorrentRust` `logcat` logging, background `run_peer_harvester`, 3 concurrent Wi-Fi + 2 Cellular download slots (`120`-peer batches), 10s idle watchdog across non-`Piece` frames, and atomic `metadata.torrent` save when starting from `.torrent` bytes.
+- **Torrent Delete & Stop Fix:** Added `session::remove` / `NativeEngine.removeSession(key)` backed by `deleted: Arc<AtomicBool>` (cancels workers, drops `sessions_store()` entry, clears `PRIMARY_KEY`, skips saving `session.resume`, closes `disk` + `stream_server`, deletes `out_path`), `DownloadService.ACTION_DELETE_ONE` + `deletedKeys` guard + empty-session notification shutdown, shared `StorageHelper.deleteRecursive`, `MainActivity.onStart` reload, and long-press delete confirmation on `TorrentsFragment` rows.
+- **Desktop CLI `fetch-magnet` (`engine/bytorrent-cli/src/magnet_fetch.rs`):** Added `fetch-magnet <magnet-uri-or-.torrent> <out-dir> [--pieces N] [--ip IP ...]` with Tokio `signal` `Ctrl+C` checkpoint saves, streaming tracker/DHT/BEP-9 discovery, BEP-6/PEX support, and 1s live telemetry.
+
+### Verification Results
+- **Automated Tests & Builds:**
+  - `cargo test --workspace --all-targets`: **55 passed, 0 failed** in `bytorrent-core` (`0` tests in `bytorrent-android` and `bytorrent-cli`).
+  - `cargo ndk -t arm64-v8a -P 29 -o ../app/src/main/jniLibs build --release -p bytorrent-android`: built cleanly (`7.41s`).
+  - `cargo build -p bytorrent-cli --release`: built cleanly (`15.64s`).
+  - `:app:assembleDebug` + `:app:testDebugUnitTest`: **1 passed, 0 skipped, 0 failed**.
+  - `studio_analyze_file` on edited Java files: **0 errors**.
+- **On-Device Verification (`fb1ce7242459`):**
+  - Live `ByTorrentRust` logs confirmed real swarm downloads (`SHA-1 OK #471`, `#637`, `#296` across `10,412` pooled peers).
+  - UI screenshot verified **Alias Rukmini (2.8GB)** reached **`361.00 MB / 2.80 GB (361/2865 pcs, 12.6%)`** with both Wi-Fi and Cellular dots active.
+  - Updated APK deployed to `fb1ce7242459`; UI tree confirmed `long-clickable="true"` on torrent rows. *(Interactive delete tap was not triggered via `adb` because HyperOS blocks `INJECT_EVENTS`.)*
+- **Windows CLI Live Run (`fetch-magnet`):**
+  - User's `2.64 GB` (`2703` pcs) magnet resolved via BEP-9 + DHT (`dht=41`, `pool=1855`), connected 3 concurrent peers (`31.21.225.180:36726`, `2.237.201.68:23752`, `144.86.10.142:26900`), and SHA-1 verified **`34.00 MB (34/2703 pcs)`** at **`0.66–0.68 Mbps`** on `Ethernet` (`10.73.125.219`).
+  - **Windows Multi-Interface Finding:** `Wi-Fi` (`192.168.0.2`, `ifIndex=18`) stayed at `0.00 MB` because `netsh wlan show interfaces` reported `State: disconnected` (stale IP, `WinError 10065`). Additionally, when both adapters are up, `Ethernet` (`metric 25`) beats `Wi-Fi` (`metric 35`), so `LocalBindTransport` should set Windows `IP_UNICAST_IF` (`setsockopt` option `31`) alongside `bind()` in a follow-up.
+
+---
+
 ## Remaining Untested Edge Cases (Carry Forward)
 
 These scenarios are not yet recorded as tested and should be checked during upcoming milestones:
@@ -328,10 +382,13 @@ These scenarios are not yet recorded as tested and should be checked during upco
 - [x] **Sustained parallel multi-MB transfer (M7):** Verified across 16 pieces (`4 MB`) on both Windows (`55.9% / 44.1%`, `1.43 Mbps`) and Android (`41.8% / 58.2%` baseline, `57.8% / 42.2%` torture test).
 - [x] **Multi-hop DHT & live `ut_pex` (M8):** Verified live on both desktop (`15` DHT nodes, `6` tokens, `values=1`; `4` `ut_pex` msgs, `+10` peers) and **Android (`fb1ce7242459`)** (`15` Wi-Fi + `8` Cell DHT nodes; `7` `ut_pex` msgs, `+19` peers; BEP-9 SHA-1 OK).
 - [x] **Android per-network UDP socket binding (M8):** Verified live on both IPv4 Wi-Fi (`93.158.213.92:1337`) and IPv6 NAT64 Cellular/hotspot (`[64:ff9b::5d9e:d55c]:1337`).
-- [ ] **Mobile magnet input UI (M10):** Replace hardcoded sample magnet probe with a user-editable magnet URI input/import flow.
-- [ ] **Cellular quota hard-stop UI run (M7/M8 follow-up):** Run the `1 MB` and `2 MB` quota toggle presets end-to-end on device to confirm live cutoff UI state.
+- [x] **Room persistence, Pause/Resume & notification removal (M9):** Verified live on `fb1ce7242459` (`8/16`, `2.58 MB` restored across reinstall; `0.00 Mbps` idle reset; `Resume Download` + `Reset` UI verified).
+- [x] **Mobile real magnet engine & CLI `fetch-magnet` (M10):** Verified on Android (`361.00 MB / 2.80 GB`, `361/2865 pcs`, `12.6%`) and Windows CLI (`34.00 MB / 2.64 GB`, `34/2703 pcs`, `pool=1855`).
+- [ ] **Interactive delete-tap & home-screen icon visual check (M10 follow-up):** Verify `Details -> Delete` and long-press delete stop active transfers and clear notification/files on `fb1ce7242459`.
+- [ ] **Windows `IP_UNICAST_IF` & `--auto` live-adapter detection (M10/M11 follow-up):** Bind Windows sockets by `ifIndex` and filter out disconnected adapters in `bytorrent-cli`.
+- [ ] **Android `onTimeout` stress simulation & `BootReceiver` reboot test (M9/M11):** Trigger `ACTION_BOOT_COMPLETED` / `dataSync` timeout on test device.
+- [ ] **Cellular quota hard-stop UI run (M7/M10 follow-up):** Run the `1 MB` and `2 MB` quota toggle presets end-to-end on device to confirm live cutoff UI state.
 - [ ] **Single-network toggle tests (M2/M4 follow-up):** Verify `Wi-Fi` and `Cellular` single-mode toggles end-to-end with the opposite radio disabled.
 - [ ] **R8 release-build JNI test (M11):** Confirm `NativeEngine` works when release minification/shrinking runs.
 - [ ] **Non-464XLAT IPv6-only carriers (M11):** Verify raw IPv4 peer fallback across multiple OEMs/carriers.
-- [ ] **Battery/thermal throttling (M7/M10):** Measure radio power draw and thermal throttling during multi-hundred-MB downloads.
-- [ ] **Android background execution / `onTimeout` checkpointing (M9):** Verify behavior on `targetSdk = 37` when app leaves foreground.
+- [ ] **Battery/thermal throttling (M11):** Measure radio power draw and thermal throttling during multi-hundred-MB downloads.

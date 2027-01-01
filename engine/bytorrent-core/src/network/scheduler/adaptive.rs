@@ -185,6 +185,20 @@ impl AdaptiveScheduler {
         to_clear.len()
     }
 
+    /// Releases specific in-flight block leases (e.g., when one peer closes while
+    /// sibling peers on the same network remain active).
+    pub fn release_blocks(&mut self, blocks: &[BlockSpec], pieces: &mut PieceScheduler) -> usize {
+        let mut released = 0;
+        for spec in blocks {
+            if self.active_leases.remove(spec).is_some()
+                && pieces.release_block(spec.piece_index, spec.begin)
+            {
+                released += 1;
+            }
+        }
+        released
+    }
+
     /// Handles a lost network cleanly: marks it unavailable and releases ONLY its
     /// unfinished block leases so surviving networks pick them up immediately.
     pub fn on_network_lost(&mut self, id: NetworkId, pieces: &mut PieceScheduler) -> usize {

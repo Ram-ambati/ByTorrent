@@ -8,6 +8,11 @@
 //   - Inspect: `cargo run -p bytorrent-cli -- inspect path\to\file.torrent`
 //       Parses a real .torrent file, announces to its HTTP tracker, completes a
 //       real 68-byte BitTorrent handshake with live peers, and prints their messages.
+//   - Fetch Magnet / Torrent:
+//       `cargo run -p bytorrent-cli -- fetch-magnet "<magnet-or-.torrent>" <out-dir> [--pieces N] [--ip IP ...]`
+//       Resolves metadata via trackers/DHT/BEP-9 and downloads with live progress & resume.
+
+mod magnet_fetch;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -45,7 +50,7 @@ use tokio::time::timeout;
 
 /// Simple cross-platform desktop adapter that binds outgoing sockets to a specific
 /// local interface IP (e.g., Wi-Fi `192.168.0.9` vs. Ethernet `10.73.125.45`).
-struct LocalBindTransport {
+pub(crate) struct LocalBindTransport {
     bindings: HashMap<NetworkId, IpAddr>,
 }
 
@@ -168,6 +173,50 @@ async fn main() {
             std::process::exit(1);
         };
         m8_probe(magnet_uri).await;
+        return;
+    }
+
+    if args.first().map(String::as_str) == Some("fetch-magnet") {
+        let (Some(target), Some(out_dir)) = (args.get(1), args.get(2)) else {
+            eprintln!(
+                "Usage: bytorrent-cli fetch-magnet <magnet-uri-or-.torrent> <out-dir> [--pieces N] [--ip IP ...]"
+            );
+            std::process::exit(1);
+        };
+        let mut piece_limit: Option<usize> = None;
+        let mut local_ips: Vec<IpAddr> = Vec::new();
+        let mut i = 3;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--pieces" => {
+                    let Some(val) = args.get(i + 1) else {
+                        eprintln!("--pieces requires a number");
+                        std::process::exit(1);
+                    };
+                    piece_limit = Some(val.parse().unwrap_or_else(|e| {
+                        eprintln!("Invalid --pieces '{val}': {e}");
+                        std::process::exit(1);
+                    }));
+                    i += 2;
+                }
+                "--ip" => {
+                    let Some(val) = args.get(i + 1) else {
+                        eprintln!("--ip requires an IP address");
+                        std::process::exit(1);
+                    };
+                    local_ips.push(val.parse().unwrap_or_else(|e| {
+                        eprintln!("Invalid --ip '{val}': {e}");
+                        std::process::exit(1);
+                    }));
+                    i += 2;
+                }
+                other => {
+                    eprintln!("Unknown option '{other}'");
+                    std::process::exit(1);
+                }
+            }
+        }
+        magnet_fetch::fetch_magnet(target, Path::new(out_dir), piece_limit, local_ips).await;
         return;
     }
 

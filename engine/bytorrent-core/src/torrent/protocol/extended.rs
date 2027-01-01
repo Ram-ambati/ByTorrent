@@ -358,12 +358,12 @@ impl MetadataAssembler {
         Ok(self.is_complete())
     }
 
-    /// Verifies `SHA-1(info_bytes) == expected_hash` and wraps it into a validated [`TorrentMetadata`].
-    pub fn finalize(
+    /// Builds a valid `.torrent` file byte payload preserving the EXACT verified raw `info` bytes.
+    pub fn to_torrent_bytes(
         &self,
         announce: Option<String>,
         trackers: &[String],
-    ) -> Result<TorrentMetadata, ExtendedError> {
+    ) -> Result<Vec<u8>, ExtendedError> {
         if !self.is_complete() {
             return Err(ExtendedError::IncompleteMetadata);
         }
@@ -395,7 +395,16 @@ impl MetadataAssembler {
         out.extend_from_slice(&encode_bytes_raw(b"info"));
         out.extend_from_slice(&self.buffer);
         out.push(b'e');
+        Ok(out)
+    }
 
+    /// Verifies `SHA-1(info_bytes) == expected_hash` and wraps it into a validated [`TorrentMetadata`].
+    pub fn finalize(
+        &self,
+        announce: Option<String>,
+        trackers: &[String],
+    ) -> Result<TorrentMetadata, ExtendedError> {
+        let out = self.to_torrent_bytes(announce, trackers)?;
         Ok(TorrentMetadata::from_bytes(&out)?)
     }
 }

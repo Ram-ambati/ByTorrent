@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@color/bt_surface"
+    android:orientation="vertical"
+    android:paddingStart="20dp"
+    android:paddingTop="14dp"
+    android:paddingEnd="20dp"
+    android:paddingBottom="28dp">
+
+    <View
+        android:layout_width="36dp"
+        android:layout_height="4dp"
+        android:layout_gravity="center_horizontal"
+        android:layout_marginBottom="16dp"
+        android:background="@color/bt_track_neutral" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Add Torrent or Magnet"
+        android:textColor="@color/bt_text_primary"
+        android:textSize="20sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/sheet_estimator"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:layout_marginBottom="14dp"
+        android:textColor="@color/bt_cell"
+        android:textSize="12sp" />
+
+    <!-- Paste Magnet Field + Clipboard Pill -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="12dp"
+        android:background="@drawable/bg_pill_elevated"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="14dp"
+        android:paddingEnd="6dp">
+
+        <EditText
+            android:id="@+id/sheet_magnet_input"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:background="@android:color/transparent"
+            android:ellipsize="end"
+            android:hint="@string/hint_magnet_uri"
+            android:inputType="textUri"
+            android:paddingEnd="8dp"
+            android:singleLine="true"
+            android:textColor="@color/bt_text_primary"
+            android:textColorHint="@color/bt_text_muted"
+            android:textSize="13sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/sheet_btn_paste"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:minWidth="0dp"
+            android:text="Paste"
+            android:textColor="@color/bt_accent"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Primary Full Real Magnet Download -->
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/sheet_btn_download_magnet"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:layout_marginBottom="10dp"
+        android:text="Download Full Magnet"
+        android:textColor="@color/bt_accent_on"
+        android:textSize="14sp"
+        android:textStyle="bold"
+        app:backgroundTint="@color/bt_accent"
+        app:cornerRadius="16dp" />
+
+    <!-- Secondary Row: Pick .torrent file · Optional Quick 4 MB Test -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="10dp"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/sheet_btn_pick_torrent"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:text="Open .torrent File"
+            android:textColor="@color/bt_text_primary"
+            android:textSize="13sp"
+            app:backgroundTint="@color/bt_surface_elevated"
+            app:cornerRadius="14dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/sheet_btn_start_sample"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:text="4 MB Demo"
+            android:textColor="@color/bt_wifi"
+            android:textSize="13sp"
+            app:backgroundTint="@color/bt_surface_elevated"
+            app:cornerRadius="14dp" />
+    </LinearLayout>
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/sheet_btn_probe_magnet"
+        style="@style/Widget.Material3.Button.TextButton"
+        android:layout_width="match_parent"
+        android:layout_height="40dp"
+        android:text="@string/action_probe_magnet"
+        android:textColor="@color/bt_cell"
+        android:textSize="12sp" />
+
+    <TextView
+        android:id="@+id/sheet_probe_output"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:fontFamily="monospace"
+        android:lineSpacingExtra="3dp"
+        android:textColor="@color/bt_text_secondary"
+        android:textSize="11sp"
+        android:visibility="gone" />
+</LinearLayout>
