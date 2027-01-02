@@ -173,8 +173,8 @@ ByTorrent/
 | **M7** | Adaptive multi-network bandwidth aggregation, self-healing failover & live UI | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`8ca75d6`) |
 | **M8** | Magnets (BEP-9), UDP trackers (BEP-15), DHT (BEP-5), PEX (BEP-11) & seeding | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`e56c53b`) |
 | **M9** | Background service (`onTimeout` / transfer jobs), Room SQLite & crash recovery | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
-| **M10** | 4-tab Material 3 UI, real magnet engine, Media3 preview, delete/stop fix & CLI | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) |
-| **M11** | Performance, security & multi-OEM/carrier/NAT64 compatibility matrix | ![Next](https://img.shields.io/badge/Next-FFB300?style=flat-square) |
+| **M10** | 4-tab Material 3 UI, real magnet engine, Media3 preview, delete/stop fix & CLI | ![Done](https://img.shields.io/badge/Done-00C853?style=flat-square) (`d7ee18e`) |
+| **M11** | Performance, JNI/R8 hardening & multi-OEM/carrier/NAT64 compatibility matrix | ![In Progress](https://img.shields.io/badge/In%20Progress-FFB300?style=flat-square) |
 | **M12** | Signed release builds, opt-in crash diagnostics, beta & public release | ![Planned](https://img.shields.io/badge/Planned-546E7A?style=flat-square) |
 
 *Post-release vision (strictly decoupled from any ByTorrent cloud service): Windows companion app, remote/web dashboard, RSS automation, LAN transfer, plugin API, and optional config sync.*
@@ -201,9 +201,10 @@ cargo run -p bytorrent-cli
 cargo build -p bytorrent-cli --release
 .\target\release\bytorrent-cli.exe fetch-magnet 'magnet:?xt=urn:btih:YOUR_LINK_HERE' '..\temp\my_dl'
 
-# Optional piece limit or explicit local interface IPs (Wi-Fi + Ethernet)
+# Auto-detect Up Wi-Fi / Ethernet adapters (Windows IP_UNICAST_IF), limit pieces, or pass IPs explicitly
+.\target\release\bytorrent-cli.exe fetch-magnet 'magnet:?xt=urn:btih:YOUR_LINK_HERE' '..\temp\my_dl' --auto
 .\target\release\bytorrent-cli.exe fetch-magnet 'magnet:?xt=urn:btih:YOUR_LINK_HERE' '..\temp\my_dl' --pieces 16
-.\target\release\bytorrent-cli.exe fetch-magnet 'magnet:?xt=urn:btih:YOUR_LINK_HERE' '..\temp\my_dl' --ip 192.168.0.9 --ip 10.73.125.45
+.\target\release\bytorrent-cli.exe fetch-magnet 'magnet:?xt=urn:btih:YOUR_LINK_HERE' '..\temp\my_dl' --ip 192.168.0.5 --ip 10.73.125.219
 
 # Probe metadata, DHT & PEX without downloading files
 .\target\release\bytorrent-cli.exe m8-probe 'magnet:?xt=urn:btih:YOUR_LINK_HERE'

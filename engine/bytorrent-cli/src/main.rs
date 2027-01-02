@@ -48,10 +48,144 @@ use bytorrent_core::torrent::verification::verify_piece;
 use tokio::net::{lookup_host, TcpSocket, TcpStream};
 use tokio::time::timeout;
 
+#[cfg(windows)]
+pub(crate) mod win_net {
+    use std::collections::HashMap;
+    use std::io;
+    use std::net::IpAddr;
+    use std::os::windows::io::AsRawSocket;
+    use std::process::Command;
+    use tokio::net::TcpSocket;
+
+    const IPPROTO_IP: i32 = 0;
+    const IPPROTO_IPV6: i32 = 41;
+    const IP_UNICAST_IF: i32 = 31;
+    const IPV6_UNICAST_IF: i32 = 31;
+    const SOCKET_ERROR: i32 = -1;
+
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn setsockopt(
+            s: usize,
+            level: i32,
+            optname: i32,
+            optval: *const u8,
+            optlen: i32,
+        ) -> i32;
+    }
+
+    /// Forces outbound packets from `socket` out through Windows `if_index`
+    /// even when another interface has a lower default route metric.
+    pub fn bind_unicast_if(socket: &TcpSocket, ip: IpAddr, if_index: u32) -> io::Result<()> {
+        let raw = socket.as_raw_socket() as usize;
+        let (level, optname, val_bytes) = match ip {
+            // Windows docs: IP_UNICAST_IF expects network byte order (big-endian);
+            // IPV6_UNICAST_IF expects host byte order (native-endian).
+            IpAddr::V4(_) => (IPPROTO_IP, IP_UNICAST_IF, if_index.to_be_bytes()),
+            IpAddr::V6(_) => (IPPROTO_IPV6, IPV6_UNICAST_IF, if_index.to_ne_bytes()),
+        };
+        let rc = unsafe {
+            setsockopt(
+                raw,
+                level,
+                optname,
+                val_bytes.as_ptr(),
+                val_bytes.len() as i32,
+            )
+        };
+        if rc == SOCKET_ERROR {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Queries currently Up non-virtual IPv4 interfaces on Windows (`(ip, ifIndex, alias)`).
+    pub fn query_up_interfaces() -> Vec<(IpAddr, u32, String)> {
+        let script = r#"
+$up = @(Get-NetAdapter | Where-Object {
+    $_.Status -eq 'Up' -and
+    $_.InterfaceDescription -notmatch 'Virtual|Hyper-V|Loopback|Bluetooth|TAP|TUN|WSL' -and
+    $_.Name -notmatch 'vEthernet|Loopback|WSL|Bluetooth'
+} | ForEach-Object { $_.ifIndex })
+Get-NetIPAddress -AddressFamily IPv4 | Where-Object {
+    $up -contains $_.InterfaceIndex -and
+    $_.IPAddress -notlike '127.*' -and
+    $_.IPAddress -notlike '169.254.*'
+} | ForEach-Object {
+    "$($_.IPAddress)|$($_.InterfaceIndex)|$($_.InterfaceAlias)"
+}
+"#;
+        let Ok(out) = Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.trim().splitn(3, '|');
+                let ip: IpAddr = parts.next()?.parse().ok()?;
+                let idx: u32 = parts.next()?.parse().ok()?;
+                let alias = parts.next().unwrap_or("").to_string();
+                Some((ip, idx, alias))
+            })
+            .collect()
+    }
+
+    pub fn lookup_if_indices(ips: &[IpAddr]) -> HashMap<IpAddr, u32> {
+        let up = query_up_interfaces();
+        let mut map = HashMap::new();
+        for &ip in ips {
+            if let Some((_, idx, alias)) = up.iter().find(|(uip, _, _)| *uip == ip) {
+                println!("  [NET] {ip} -> {alias} (ifIndex={idx}, IP_UNICAST_IF bound)");
+                map.insert(ip, *idx);
+            } else {
+                eprintln!("  [NET WARN] {ip} is not on an Up Windows interface (check Wi-Fi/Ethernet status)");
+            }
+        }
+        map
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) mod win_net {
+    use std::collections::HashMap;
+    use std::net::IpAddr;
+
+    pub fn query_up_interfaces() -> Vec<(IpAddr, u32, String)> {
+        Vec::new()
+    }
+
+    pub fn lookup_if_indices(_ips: &[IpAddr]) -> HashMap<IpAddr, u32> {
+        HashMap::new()
+    }
+}
+
 /// Simple cross-platform desktop adapter that binds outgoing sockets to a specific
-/// local interface IP (e.g., Wi-Fi `192.168.0.9` vs. Ethernet `10.73.125.45`).
+/// local interface IP (and sets Windows `IP_UNICAST_IF` when `ifIndex` is known).
 pub(crate) struct LocalBindTransport {
     bindings: HashMap<NetworkId, IpAddr>,
+    if_indices: HashMap<IpAddr, u32>,
+}
+
+impl LocalBindTransport {
+    pub(crate) fn new(bindings: HashMap<NetworkId, IpAddr>) -> Self {
+        let ips: Vec<IpAddr> = bindings.values().copied().collect();
+        let if_indices = if ips.is_empty() {
+            HashMap::new()
+        } else {
+            win_net::lookup_if_indices(&ips)
+        };
+        Self {
+            bindings,
+            if_indices,
+        }
+    }
 }
 
 impl NetworkTransport for LocalBindTransport {
@@ -82,12 +216,17 @@ impl NetworkTransport for LocalBindTransport {
         addr: SocketAddr,
     ) -> BoxFuture<'a, io::Result<TcpStream>> {
         let local_ip = self.bindings.get(&network).copied();
+        let if_index = local_ip.and_then(|ip| self.if_indices.get(&ip).copied());
         Box::pin(async move {
             let socket = match addr {
                 SocketAddr::V4(_) => TcpSocket::new_v4()?,
                 SocketAddr::V6(_) => TcpSocket::new_v6()?,
             };
             if let Some(ip) = local_ip {
+                #[cfg(windows)]
+                if let Some(idx) = if_index {
+                    win_net::bind_unicast_if(&socket, ip, idx)?;
+                }
                 socket.bind(SocketAddr::new(ip, 0))?;
             }
             socket.connect(addr).await
@@ -179,12 +318,13 @@ async fn main() {
     if args.first().map(String::as_str) == Some("fetch-magnet") {
         let (Some(target), Some(out_dir)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "Usage: bytorrent-cli fetch-magnet <magnet-uri-or-.torrent> <out-dir> [--pieces N] [--ip IP ...]"
+                "Usage: bytorrent-cli fetch-magnet <magnet-uri-or-.torrent> <out-dir> [--pieces N] [--auto | --ip IP ...]"
             );
             std::process::exit(1);
         };
         let mut piece_limit: Option<usize> = None;
         let mut local_ips: Vec<IpAddr> = Vec::new();
+        let mut auto_detect = false;
         let mut i = 3;
         while i < args.len() {
             match args[i].as_str() {
@@ -210,10 +350,44 @@ async fn main() {
                     }));
                     i += 2;
                 }
+                "--auto" => {
+                    auto_detect = true;
+                    i += 1;
+                }
                 other => {
                     eprintln!("Unknown option '{other}'");
                     std::process::exit(1);
                 }
+            }
+        }
+        if local_ips.is_empty() && !auto_detect {
+            if let Ok(env_ips) = std::env::var("BYTORRENT_IPS") {
+                for raw in env_ips.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    match raw.parse::<IpAddr>() {
+                        Ok(ip) => local_ips.push(ip),
+                        Err(e) => {
+                            eprintln!("Invalid BYTORRENT_IPS entry '{raw}': {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+            }
+        }
+        if local_ips.is_empty() && auto_detect {
+            let detected = win_net::query_up_interfaces();
+            if detected.is_empty() {
+                eprintln!("No live IPv4 interfaces auto-detected — falling back to default OS route.");
+            } else {
+                println!(
+                    "Auto-detected {} live interface(s): {}",
+                    detected.len(),
+                    detected
+                        .iter()
+                        .map(|(ip, idx, alias)| format!("{alias} ({ip}, ifIndex={idx})"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                local_ips = detected.into_iter().map(|(ip, _, _)| ip).collect();
             }
         }
         magnet_fetch::fetch_magnet(target, Path::new(out_dir), piece_limit, local_ips).await;
@@ -249,7 +423,7 @@ async fn main() {
         }
     }
 
-    let transport: Arc<dyn NetworkTransport> = Arc::new(LocalBindTransport { bindings });
+    let transport: Arc<dyn NetworkTransport> = Arc::new(LocalBindTransport::new(bindings));
     println!(
         "Running {} simultaneous Tokio TCP probes against api.ipify.org:80 ...",
         targets.len()
@@ -349,7 +523,7 @@ async fn inspect_torrent(path: &str, extra_tracker: Option<&str>, local_ips: Vec
                 bindings.insert(id, ip);
                 nets.push((id, ip.to_string()));
             }
-            (Arc::new(LocalBindTransport { bindings }), nets)
+            (Arc::new(LocalBindTransport::new(bindings)), nets)
         };
 
     let peer_id = *b"-BT0001-000000000001";
@@ -742,7 +916,7 @@ async fn fetch_multi(
         piece_contribs: HashMap::new(),
     }));
 
-    let transport: Arc<dyn NetworkTransport> = Arc::new(LocalBindTransport { bindings });
+    let transport: Arc<dyn NetworkTransport> = Arc::new(LocalBindTransport::new(bindings));
     let start = Instant::now();
     let mut workers = tokio::task::JoinSet::new();
 

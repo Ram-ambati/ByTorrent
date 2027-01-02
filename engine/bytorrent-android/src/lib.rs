@@ -71,21 +71,27 @@ pub extern "system" fn Java_com_example_bytorrent_engine_NativeEngine_startRealS
 ) -> jstring {
     #[cfg(target_os = "android")]
     {
-        let key_s: String = match env.get_string(&key) {
-            Ok(s) => s.into(),
+        let key_s: String = match read_bounded_string(&mut env, &key, MAX_KEY_OR_PATH_LEN) {
+            Ok(s) if !s.trim().is_empty() => s,
+            Ok(_) => return to_java_string(&env, "ERR: empty session key".to_string()),
             Err(e) => return to_java_string(&env, format!("ERR: bad session key: {e}")),
         };
-        let magnet_s: String = match env.get_string(&magnet_uri) {
-            Ok(s) => s.into(),
-            Err(_) => String::new(),
+        let magnet_s: String = if magnet_uri.is_null() {
+            String::new()
+        } else {
+            read_bounded_string(&mut env, &magnet_uri, MAX_MAGNET_LEN).unwrap_or_default()
         };
         let raw_bytes: Vec<u8> = if torrent_bytes.is_null() {
             Vec::new()
         } else {
-            env.convert_byte_array(torrent_bytes).unwrap_or_default()
+            match read_bounded_bytes(&mut env, &torrent_bytes, MAX_TORRENT_BYTES) {
+                Ok(b) => b,
+                Err(e) => return to_java_string(&env, format!("ERR: {e}")),
+            }
         };
-        let dir_s: String = match env.get_string(&out_dir) {
-            Ok(s) => s.into(),
+        let dir_s: String = match read_bounded_string(&mut env, &out_dir, MAX_KEY_OR_PATH_LEN) {
+            Ok(s) if !s.trim().is_empty() => s,
+            Ok(_) => return to_java_string(&env, "ERR: empty output dir".to_string()),
             Err(e) => return to_java_string(&env, format!("ERR: bad output dir: {e}")),
         };
 
@@ -156,13 +162,18 @@ pub extern "system" fn Java_com_example_bytorrent_engine_NativeEngine_startMulti
 ) -> jstring {
     #[cfg(target_os = "android")]
     {
-        let raw_bytes = match env.convert_byte_array(torrent_bytes) {
+        let raw_bytes = match read_bounded_bytes(&mut env, &torrent_bytes, MAX_TORRENT_BYTES) {
             Ok(b) => b,
             Err(e) => return to_java_string(&env, format!("ERR: bad torrent bytes: {e}")),
         };
-        let _tracker: String = env.get_string(&tracker_url).map(Into::into).unwrap_or_default();
-        let dir: String = match env.get_string(&out_dir) {
-            Ok(s) => s.into(),
+        let _tracker: String = if tracker_url.is_null() {
+            String::new()
+        } else {
+            read_bounded_string(&mut env, &tracker_url, MAX_KEY_OR_PATH_LEN).unwrap_or_default()
+        };
+        let dir: String = match read_bounded_string(&mut env, &out_dir, MAX_KEY_OR_PATH_LEN) {
+            Ok(s) if !s.trim().is_empty() => s,
+            Ok(_) => return to_java_string(&env, "ERR: empty output dir".to_string()),
             Err(e) => return to_java_string(&env, format!("ERR: bad output dir: {e}")),
         };
 
@@ -378,6 +389,54 @@ pub extern "system" fn Java_com_example_bytorrent_engine_NativeEngine_probeM8(
         let _ = (&mut env, magnet_uri, wifi_handle, cell_handle);
         to_java_string(&env, "ERR: Android only".to_string())
     }
+}
+
+#[cfg(target_os = "android")]
+const MAX_TORRENT_BYTES: usize = 24 * 1024 * 1024;
+#[cfg(target_os = "android")]
+const MAX_MAGNET_LEN: usize = 64 * 1024;
+#[cfg(target_os = "android")]
+const MAX_KEY_OR_PATH_LEN: usize = 4 * 1024;
+
+#[cfg(target_os = "android")]
+fn read_bounded_bytes(env: &mut JNIEnv, arr: &JByteArray, max_len: usize) -> Result<Vec<u8>, String> {
+    if arr.is_null() {
+        return Err("null byte array".to_string());
+    }
+    let len = env
+        .get_array_length(arr)
+        .map_err(|e| {
+            let _ = env.exception_clear();
+            format!("failed reading array length: {e}")
+        })?;
+    if len < 0 || (len as usize) > max_len {
+        return Err(format!("byte array length {len} exceeds limit {max_len}"));
+    }
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    env.convert_byte_array(arr).map_err(|e| {
+        let _ = env.exception_clear();
+        format!("failed copying byte array: {e}")
+    })
+}
+
+#[cfg(target_os = "android")]
+fn read_bounded_string(env: &mut JNIEnv, s: &JString, max_len: usize) -> Result<String, String> {
+    if s.is_null() {
+        return Err("null string".to_string());
+    }
+    let out: String = env
+        .get_string(s)
+        .map_err(|e| {
+            let _ = env.exception_clear();
+            format!("invalid string: {e}")
+        })?
+        .into();
+    if out.len() > max_len {
+        return Err(format!("string length {} exceeds limit {max_len}", out.len()));
+    }
+    Ok(out)
 }
 
 fn to_java_string(env: &JNIEnv, message: String) -> jstring {

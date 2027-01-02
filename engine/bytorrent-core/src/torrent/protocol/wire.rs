@@ -614,6 +614,15 @@ mod tests {
                 length: STANDARD_BLOCK_LEN,
             },
             PeerMessage::Port(6881),
+            PeerMessage::SuggestPiece(7),
+            PeerMessage::HaveAll,
+            PeerMessage::HaveNone,
+            PeerMessage::RejectRequest {
+                index: 1,
+                begin: 16_384,
+                length: STANDARD_BLOCK_LEN,
+            },
+            PeerMessage::AllowedFast(9),
             PeerMessage::Extended {
                 ext_id: 0,
                 payload: b"d1:mde".to_vec(),

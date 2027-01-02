@@ -804,7 +804,7 @@ pub async fn fetch_magnet(
         }
     }
     let net_ids: Vec<NetworkId> = nets.iter().map(|(id, _)| *id).collect();
-    let transport = Arc::new(LocalBindTransport { bindings });
+    let transport = Arc::new(LocalBindTransport::new(bindings));
 
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_sig = Arc::clone(&cancel);

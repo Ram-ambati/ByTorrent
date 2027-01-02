@@ -404,4 +404,28 @@ mod tests {
         assert_eq!(retry.piece_index, 0);
         assert_eq!(retry.begin, 0);
     }
+
+    #[test]
+    fn release_blocks_frees_only_specified_peer_leases() {
+        let mut sched = AdaptiveScheduler::new(NetworkPolicy::default());
+        let wifi = NetworkId(1);
+        sched.register_network(wifi, NetworkKind::Wifi, false);
+
+        let mut pieces = PieceScheduler::new(1, 32_768, 32_768);
+        let bf = full_bf(1);
+        let t0 = Instant::now();
+
+        let b1 = sched.next_block_for_network(wifi, &bf, &mut pieces, t0).unwrap().unwrap();
+        let b2 = sched.next_block_for_network(wifi, &bf, &mut pieces, t0).unwrap().unwrap();
+        assert_eq!(sched.in_flight_for(wifi), 2);
+
+        let released = sched.release_blocks(&[b1], &mut pieces);
+        assert_eq!(released, 1);
+        assert_eq!(sched.in_flight_for(wifi), 1);
+
+        // Next lease re-issues b1 while b2 stays owned by the surviving peer!
+        let reissued = sched.next_block_for_network(wifi, &bf, &mut pieces, t0).unwrap().unwrap();
+        assert_eq!(reissued, b1);
+        assert_ne!(reissued, b2);
+    }
 }

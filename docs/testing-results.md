@@ -18,8 +18,9 @@
 | **M6** | Piece scheduler, SHA-1 verification, storage, resume & HTTP Range server | Passed (32 unit tests + live SHA-1 download) | `687166e` | 2027-01-01 |
 | **M7** | Adaptive multi-network bandwidth aggregation, self-healing failover & live Android UI | Passed (39 unit tests + Windows & Android 5-event torture test) | `8ca75d6` | 2027-01-01 |
 | **M8** | Magnet URI, BEP-10/9/11 extensions, BEP-15 UDP trackers, BEP-5 multi-hop DHT & seeding policy | Passed (55 unit tests + live desktop & **Android** probe) | `e56c53b` | 2027-01-01 |
-| **M9** | Foreground Service (`onTimeout`), Room `2.8.5`, `BootReceiver`, `StorageHelper`, auto-resume & Pause/Resume/Reset | Passed (on device) | *(this commit)* | 2027-01-01 |
-| **M10** | 4-tab Material 3 UI, real magnet engine, BEP-6/streaming discovery, delete/stop fix, custom icon & CLI `fetch-magnet` | Passed (Android + Windows CLI) | *(this commit)* | 2027-01-01 |
+| **M9** | Foreground Service (`onTimeout`), Room `2.8.5`, `BootReceiver`, `StorageHelper`, auto-resume & Pause/Resume/Reset | Passed (on device) | `d7ee18e` | 2027-01-01 |
+| **M10** | 4-tab Material 3 UI, real magnet engine, BEP-6/streaming discovery, delete/stop fix, custom icon & CLI `fetch-magnet` | Passed (Android + Windows CLI) | `d7ee18e` | 2027-01-01 |
+| **M11** *(in progress)* | Windows `IP_UNICAST_IF` + `--auto`, JNI boundary hardening, BEP-6/`release_blocks` tests, R8 release APK & live active-delete proof | Passed (desktop + Android) | *(this commit)* | 2027-01-02 |
 
 > Screenshots referenced during verification were stored locally in gitignored `temp/` (`temp/screenshot.jpeg` and `temp/m2_screenshot.jpeg`) and are intentionally excluded from version control.
 
@@ -374,6 +375,34 @@ Wired bound UDP (`android_setsocknetwork` on `SOCK_DGRAM` + `AF_UNSPEC` DNS) int
 
 ---
 
+## M11 (In Progress) — CLI `IP_UNICAST_IF`, JNI Hardening, R8 Release Build & Live Active Delete Proof
+
+### Changes Implemented
+- **Windows `IP_UNICAST_IF` + `--auto` CLI Detection (`engine/bytorrent-cli/src/main.rs`, `magnet_fetch.rs`):** Added `win_net` calling `ws2_32` `setsockopt` (`IP_UNICAST_IF` / `IPV6_UNICAST_IF`) so Windows sockets exit through the requested adapter even when another interface has a lower route metric. Added `--auto` live-adapter detection (filtering out disconnected and virtual adapters) and `BYTORRENT_IPS` env var fallback on `fetch-magnet`, plus `[NET WARN]` if an explicit `--ip` is offline.
+- **Core Unit Test Coverage (`adaptive.rs`, `wire.rs`):** Added `release_blocks_frees_only_specified_peer_leases` and BEP-6 Fast Extension roundtrip assertions (`SuggestPiece`, `HaveAll`, `HaveNone`, `RejectRequest`, `AllowedFast`).
+- **JNI Boundary Hardening (`engine/bytorrent-android/src/lib.rs`):** Added `read_bounded_bytes` (`24 MiB` cap, null check, `exception_clear()`) and `read_bounded_string` (`64 KiB` magnet, `4 KiB` key/path caps) on `startRealSession` and `startMultiDownload`, plus null checks on optional strings. Verified `jni` uses UTF-16 `env.new_string` (safe vs. Modified UTF-8 `NewStringUTF`) and no hardcoded keys exist.
+
+### Verification Results
+- **Automated Tests & Release Builds:**
+  - `cargo test --workspace --all-targets`: **56 passed, 0 failed** in `bytorrent-core` (`0` tests in `bytorrent-android` and `bytorrent-cli`).
+  - `cargo ndk -t arm64-v8a -P 29 -o ../app/src/main/jniLibs build --release -p bytorrent-android`: succeeded (`12.48s`).
+  - `cargo build -p bytorrent-cli --release`: succeeded (`13.18s`).
+  - `:app:testDebugUnitTest :app:assembleRelease :app:analyzeReleaseR8Config`: succeeded (`2m7s`).
+  - Verified `app-release-unsigned.apk` (`10,658,627 B`) retains `lib/arm64-v8a/libbytorrent_android.so` (`2,913,112 B`), `com/example/bytorrent/engine/NativeEngine`, and `removeSession` in `classes.dex`; R8 report generated at `app/build/reports/r8/r8-config-analyzer-release.html`.
+- **Windows Live `IP_UNICAST_IF` Probe:**
+  - `192.168.0.5 -> Wi-Fi (ifIndex=18, IP_UNICAST_IF bound) -> 49.204.30.50 (245 ms)`. *(Ethernet had no IPv4 assigned during the probe.)*
+- **On-Device Live Active-Delete Proof (`fb1ce7242459`):**
+  - Fresh hardened build deployed cleanly (`libbytorrent_android.so` loaded OK; prior deleted torrents stayed cleared with `BootReceiver: marked 0 interrupted; 0 resumable`).
+  - Ran *Big Buck Bunny* 4 MB demo (`dd8255ec`) with both Wi-Fi (`3168796594189`) and Cellular (`3185976463373`, `metered=true`) active: connected 3 concurrent Wi-Fi peers (`5.79.67.34:42231`, `205.147.16.121:41758`, `185.149.90.14:20038`), rotated choked peer to `109.207.117.199:51413`, `Tracker/DHT pool: 244 peers`, verified `SHA-1 OK #1`, `#2`, `#3` (`W:16 + C:0` under `Wi-Fi Only`), and rotated silent peer (`>10s`) to `83.35.191.251:46881`.
+  - Tapped Trash in `TorrentDetailsActivity` mid-download:
+    - `DownloadService: Delete torrent requested: dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c`
+    - `NetworkMonitor: Stopped monitoring`
+    - `ByTorrentRust: [dd8255ec] Wi-Fi freed 2 in-flight blocks`
+    - `ByTorrentRust: [dd8255ec] Session removed & files deleted`
+  - UI returned cleanly to **`"No torrents yet"`** (no resurrection).
+
+---
+
 ## Remaining Untested Edge Cases (Carry Forward)
 
 These scenarios are not yet recorded as tested and should be checked during upcoming milestones:
@@ -384,11 +413,12 @@ These scenarios are not yet recorded as tested and should be checked during upco
 - [x] **Android per-network UDP socket binding (M8):** Verified live on both IPv4 Wi-Fi (`93.158.213.92:1337`) and IPv6 NAT64 Cellular/hotspot (`[64:ff9b::5d9e:d55c]:1337`).
 - [x] **Room persistence, Pause/Resume & notification removal (M9):** Verified live on `fb1ce7242459` (`8/16`, `2.58 MB` restored across reinstall; `0.00 Mbps` idle reset; `Resume Download` + `Reset` UI verified).
 - [x] **Mobile real magnet engine & CLI `fetch-magnet` (M10):** Verified on Android (`361.00 MB / 2.80 GB`, `361/2865 pcs`, `12.6%`) and Windows CLI (`34.00 MB / 2.64 GB`, `34/2703 pcs`, `pool=1855`).
-- [ ] **Interactive delete-tap & home-screen icon visual check (M10 follow-up):** Verify `Details -> Delete` and long-press delete stop active transfers and clear notification/files on `fb1ce7242459`.
-- [ ] **Windows `IP_UNICAST_IF` & `--auto` live-adapter detection (M10/M11 follow-up):** Bind Windows sockets by `ifIndex` and filter out disconnected adapters in `bytorrent-cli`.
+- [x] **Active delete-while-downloading & file cleanup (M10/M11):** Verified live on `fb1ce7242459` (`dd8255ec`: `Delete torrent requested` → `Stopped monitoring` → `Session removed & files deleted` → `"No torrents yet"`).
+- [x] **Windows `IP_UNICAST_IF` & `--auto` live-adapter detection (M10/M11):** Implemented and verified on `Wi-Fi` (`ifIndex=18`, `49.204.30.50`, `245 ms`). Dual-adapter re-test pending Ethernet reconnection.
+- [x] **R8 release-build APK & JNI symbol check (M11):** `:app:assembleRelease` + `:app:analyzeReleaseR8Config` succeeded (`10.66 MB` APK retains `libbytorrent_android.so`, `NativeEngine`, and `removeSession`).
 - [ ] **Android `onTimeout` stress simulation & `BootReceiver` reboot test (M9/M11):** Trigger `ACTION_BOOT_COMPLETED` / `dataSync` timeout on test device.
-- [ ] **Cellular quota hard-stop UI run (M7/M10 follow-up):** Run the `1 MB` and `2 MB` quota toggle presets end-to-end on device to confirm live cutoff UI state.
+- [ ] **Cellular quota hard-stop UI run (M7/M11 follow-up):** Switch to `Combined` + `1 MB` / `2 MB` quota cap and run 4 MB demo on device to confirm live cutoff UI state.
 - [ ] **Single-network toggle tests (M2/M4 follow-up):** Verify `Wi-Fi` and `Cellular` single-mode toggles end-to-end with the opposite radio disabled.
-- [ ] **R8 release-build JNI test (M11):** Confirm `NativeEngine` works when release minification/shrinking runs.
+- [ ] **Signed release build & runtime R8 smoke test (M11/M12):** Install signed release APK and smoke-test JNI calls on device.
 - [ ] **Non-464XLAT IPv6-only carriers (M11):** Verify raw IPv4 peer fallback across multiple OEMs/carriers.
 - [ ] **Battery/thermal throttling (M11):** Measure radio power draw and thermal throttling during multi-hundred-MB downloads.
